@@ -37,6 +37,7 @@ export interface Interface {
   readonly data: string
   readonly cache: string
   readonly config: string
+  readonly configFallback?: string
   readonly state: string
   readonly tmp: string
   readonly bin: string
@@ -70,13 +71,19 @@ const acquire = (input: Partial<Interface>) =>
         ),
       ),
     )
+    const fallback = service.configFallback
+    if (fallback) yield* Effect.tryPromise(() => fs.promises.mkdir(fallback, { recursive: true })).pipe(Effect.ignore)
     const canonicalTmp = yield* Effect.promise(() => fs.promises.realpath(service.tmp))
     return Service.of({ ...service, tmp: input.tmp ?? canonicalTmp })
   })
 
+export function additionalConfig(directory: string | undefined): Partial<Interface> {
+  return directory ? { config: path.resolve(directory), configFallback: Path.config } : {}
+}
+
 const layer = Layer.effect(
   Service,
-  Effect.suspend(() => acquire({ config: process.env.OPENCODE_CONFIG_DIR ?? Path.config })),
+  Effect.suspend(() => acquire(additionalConfig(process.env.OPENCODE_CONFIG_DIR))),
 )
 
 export const node = makeGlobalNode({ service: Service, layer: layer, deps: [] })

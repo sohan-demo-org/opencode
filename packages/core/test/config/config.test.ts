@@ -57,7 +57,7 @@ function inFixture(root: string, target: string) {
 
 function testLayer(
   directory: string,
-  globalDirectory = path.join(directory, "global"),
+  globalDirectory: string | { config: string; configFallback: string } = path.join(directory, "global"),
   projectDirectory = directory,
   vcs?: Project.Vcs,
   watcher: Layer.Layer<Watcher.Service | Watcher.Test> = Watcher.testLayer,
@@ -65,6 +65,7 @@ function testLayer(
   wellknownNode = emptyWellknownNode,
   options?: Config.Options,
 ) {
+  const global = typeof globalDirectory === "string" ? { config: globalDirectory } : globalDirectory
   const locationLayer = Layer.succeed(
     Location.Service,
     Location.Service.of(
@@ -77,7 +78,7 @@ function testLayer(
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
     Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
-    Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
+    Global.node.replace(Global.layerWith({ ...global, home: path.join(global.config, "home") })),
     Credential.node.replace(credentialNode),
     WellKnown.node.replace(wellknownNode),
     Watcher.node.replace(watcher),
@@ -489,6 +490,42 @@ describe("Config", () => {
       }
     })
   })
+
+  it.live("loads and watches the additional directory above project config", () =>
+    withTempDir((tmp) => {
+      const global = path.join(tmp.path, "global")
+      const additional = path.join(tmp.path, "extra")
+      const project = path.join(tmp.path, "project")
+      const projectConfig = path.join(project, ".opencode")
+      return Effect.promise(async () => {
+        for (const [directory, shell] of [
+          [global, "global"],
+          [projectConfig, "project"],
+          [additional, "additional"],
+        ]) {
+          await fs.mkdir(directory, { recursive: true })
+          await fs.writeFile(path.join(directory, "opencode.json"), JSON.stringify({ shell }))
+        }
+      }).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            const entries = yield* config.entries()
+            expect(
+              entries.flatMap((entry) => (entry.type === "document" && entry.info.shell ? [entry.info.shell] : [])),
+            ).toEqual(["global", "project", "additional"])
+            expect(Config.latest(entries, "shell")).toBe("additional")
+            const watcher = yield* Watcher.Test
+            expect(
+              (yield* watcher.subscriptions())
+                .filter((target) => target.type === "directory")
+                .map((target) => target.path),
+            ).toEqual(expect.arrayContaining([global, projectConfig, additional]))
+          }).pipe(Effect.provide(testLayer(project, { config: additional, configFallback: global }))),
+        ),
+      )
+    }),
+  )
 
   it.live("loads explicit file and content overrides in priority order", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(

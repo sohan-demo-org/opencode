@@ -399,6 +399,9 @@ export const layer = (options?: Options) =>
           Effect.orDie,
           Effect.map((entries) => entries.flat()),
         )
+        const additional = sources.additional
+          ? yield* loadDirectory(sources.additional, references).pipe(Effect.orDie)
+          : []
         const lockdown = ManagedPolicy.statements(managedPolicies)
         const integrated = yield* Effect.forEach(integrations.values(), (document) =>
           supplies(lockdown, document.integrationID, document.connection).pipe(
@@ -428,6 +431,8 @@ export const layer = (options?: Options) =>
           ...explicit,
           ...direct,
           ...projectSupplementary,
+          // Like V1, OPENCODE_CONFIG_DIR overrides project files but not inline content.
+          ...additional,
         ]
         const above = [...content, ...managedSettings]
         // Config can't read the Flag service, which reads Config, so it resolves project_overlay from everything but
@@ -557,7 +562,7 @@ export const layer = (options?: Options) =>
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
-          const directory = initial.global ?? AbsolutePath.make(globalService.config)
+          const directory = AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
