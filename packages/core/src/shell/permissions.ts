@@ -48,7 +48,8 @@ export const requests = Effect.fnUntraced(function* <E>(
   const directories = yield* Effect.forEach(parsed.directories, (directory) =>
     access.resolve({ path: directory, base: input.target, kind: "directory" }),
   )
-  const external = FileAccess.externalDirectoryRequest([input.target, ...directories])
+  const paths = yield* Effect.forEach(parsed.paths ?? [], (path) => access.resolve({ path, base: input.target }))
+  const external = FileAccess.externalDirectoryRequest([input.target, ...directories, ...paths])
   const command =
     parsed.commands.length > 0 || input.once
       ? {

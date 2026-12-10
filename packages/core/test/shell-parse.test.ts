@@ -210,6 +210,7 @@ describe("ShellParse", () => {
         { resource: "export -p > ~/.bashrc", save: "export *" },
       ],
       directories: [],
+      paths: [path.join(os.homedir(), ".zshrc"), path.join(os.homedir(), ".bashrc")],
     })
 
     const methods = await Effect.runPromise(
@@ -222,6 +223,7 @@ describe("ShellParse", () => {
         { resource: '"x" >> ~/.bashrc', save: '"x" *' },
       ],
       directories: [],
+      paths: [path.join(os.homedir(), ".bashrc")],
     })
   })
 
@@ -230,6 +232,44 @@ describe("ShellParse", () => {
       ShellParse.scan("Set-Location -LiteralPath '..\\outside'; Get-ChildItem", "pwsh", "C:\\workspace"),
     )
     expect(result.directories).toEqual(["..\\outside"])
+  })
+
+  test("extracts native Windows paths from PowerShell content cmdlets and file redirects", async () => {
+    const paths = { path: path.win32 }
+    const result = await Effect.runPromise(
+      ShellParse.scan(
+        `Set-Content "C:\\Users\\Test\\Desktop\\out file.txt" "D:\\data\\value.txt" -Encoding utf8; ` +
+          `Get-Content -LiteralPath:'C:\\Users\\Test\\Desktop\\input.txt'; ` +
+          `"x" >> "C:\\Users\\Test\\Desktop\\redirect.txt" 2>&1`,
+        "pwsh",
+        "C:\\workspace",
+        paths,
+      ),
+    )
+    expect(result.paths).toEqual([
+      "C:\\Users\\Test\\Desktop\\out file.txt",
+      "C:\\Users\\Test\\Desktop\\input.txt",
+      "C:\\Users\\Test\\Desktop\\redirect.txt",
+    ])
+  })
+
+  test("extracts literal Bash file operands and redirect targets without treating data as paths", async () => {
+    const result = await Effect.runPromise(
+      ShellParse.scan(
+        `printf '/not-a-file' > '/outside/out file'; cp '/source/file' ../outside/copy; ` +
+          `touch ~/new; true && cat < /outside/input; printf x <<< /not-a-target 2>&1`,
+        "bash",
+        "/workspace",
+        { home: "/home/user", path: path.posix },
+      ),
+    )
+    expect(result.paths).toEqual([
+      "/outside/out file",
+      "/source/file",
+      "../outside/copy",
+      "/home/user/new",
+      "/outside/input",
+    ])
   })
 
   test("expands deterministic directory variables", async () => {

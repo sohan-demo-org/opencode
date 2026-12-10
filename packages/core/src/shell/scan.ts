@@ -24,6 +24,7 @@ type Command = {
   redirectWordCount?: number
   // Exclusive prefix end relative to resource for commandless or group redirects.
   redirectPrefixEnd?: number
+  redirects?: Array<{ raw: string; word: string }>
 }
 
 // Opaque describes a parsing limitation, not a permission decision.
@@ -196,6 +197,7 @@ type BashState = {
   commandStart: number | undefined
   redirectWordCount: number | undefined
   redirectPrefixEnd: number | undefined
+  redirects: Array<{ raw: string; word: string }>
   // Posix shells such as Dash read `&>` as `&` and `>`, so later words would start another command there.
   ampersandRedirectWords: number | undefined
   commandWordIndex: number
@@ -298,8 +300,11 @@ function finishBashWord(state: BashState) {
     state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
   }
   if (state.redirectTarget) {
-    if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
+    const raw = state.input.slice(state.wordStart, state.wordEnd)
+    if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(raw)) {
       state.hasFileRedirect = true
+      if (!state.hereString) state.redirects.push({ raw, word: state.word })
+    }
     state.redirectPrefixEnd ??= state.wordEnd
   }
   state.redirectTarget = false
@@ -389,6 +394,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
       resource,
       words: state.words.slice(name),
       rawWords: state.rawWords.slice(name),
+      ...(state.redirects.length ? { redirects: state.redirects } : {}),
       ...(name === 0 &&
       !state.hasRedirect &&
       BASH_DECLARATIONS.has(state.rawWords[0]) &&
@@ -458,6 +464,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
         words: [prefixToken],
         rawWords: [prefixToken],
         redirectPrefixEnd: prefixEnd,
+        ...(state.redirects.length ? { redirects: state.redirects } : {}),
       }
       state.commands.push(command)
       owner = command
@@ -484,6 +491,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   state.hasFileRedirect = false
   state.redirectWordCount = undefined
   state.redirectPrefixEnd = undefined
+  state.redirects = []
   state.ampersandRedirectWords = undefined
   state.compoundEnd = false
   state.dangling = false
@@ -518,6 +526,7 @@ function scanBash(
     commandStart: undefined,
     redirectWordCount: undefined,
     redirectPrefixEnd: undefined,
+    redirects: [],
     ampersandRedirectWords: undefined,
     commandWordIndex: -1,
     assignmentWord: false,
@@ -1861,6 +1870,7 @@ function scanPowerShellList(
   const words: string[] = []
   const rawWords: string[] = []
   const wordEnds: number[] = []
+  let redirects: Array<{ raw: string; word: string }> = []
   const initialExpression = hash === true || hash === "clause"
   const initialClause: PowerShellClause = hash === "clause" || hash === "switch" ? "member" : undefined
   let segment = start
@@ -1911,7 +1921,7 @@ function scanPowerShellList(
       rawWords.push(input.slice(wordStart, end))
       wordEnds.push(end)
       dangling = false
-    }
+    } else redirects.push({ raw: input.slice(wordStart, end), word })
     commandEnd = end
     redirectTarget = false
     word = ""
@@ -1925,6 +1935,7 @@ function scanPowerShellList(
         words: [...words],
         rawWords: [...rawWords],
         wordEnds: wordEnds.map((value) => value - segment),
+        ...(redirects.length ? { redirects } : {}),
         ...(statementHead && !invocation && !expression && !clause ? { statementHead: true as const } : {}),
       })
     else if (
@@ -1938,6 +1949,7 @@ function scanPowerShellList(
     words.length = 0
     rawWords.length = 0
     wordEnds.length = 0
+    redirects = []
     redirectTarget = false
     hasFileRedirect = false
     invocation = false
