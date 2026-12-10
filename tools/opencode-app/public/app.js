@@ -251,7 +251,7 @@ function render() {
     .join("")
   $("#table-empty").hidden = rows.length > 0
   $("#page-label").textContent = rows.length
-    ? `${fmt(state.page * perPage + 1)}–${fmt(Math.min((state.page + 1) * perPage, rows.length))} of ${fmt(rows.length)} issues`
+    ? `${fmt(state.page * perPage + 1)}–${fmt(Math.min((state.page + 1) * perPage, rows.length))} of ${issueCount(rows.length)}`
     : "0 issues"
   $("#previous").disabled = state.page === 0
   $("#next").disabled = state.page === last
@@ -262,23 +262,23 @@ function render() {
     ["status", state.status !== "all" && `${statusNames[state.status]} (list)`],
     ["pr", state.pr && "With fork PRs"],
     ["search", state.search && `Search: ${state.search}`],
-  ]
-    .filter(([, label]) => label)
-    [($("#filter-summary"), $("#map-filters"))].forEach((summary) => {
-      summary.hidden = !filters.length
-      summary.innerHTML = `<div class="chips">${filters.map(([key, label]) => `<button class="filter-chip" data-remove="${key}" data-focus="${summary.id}-${key}" aria-label="Remove ${escape(label)} filter">${escape(label)} ×</button>`).join("")}</div><button class="text-button" data-remove="all">Clear all ×</button>`
-      summary.querySelectorAll("[data-remove]").forEach(
-        (button) =>
-          (button.onclick = () => {
-            const key = button.dataset.remove
-            if (key === "all") reset()
-            else state[key] = defaults[key]
-            state.page = 0
-            render()
-            $(summary.id === "map-filters" ? "#group" : "#search").focus({ preventScroll: true })
-          }),
-      )
-    })
+  ].filter(([, label]) => label)
+  const summaries = [$("#filter-summary"), $("#map-filters")]
+  summaries.forEach((summary) => {
+    summary.hidden = !filters.length
+    summary.innerHTML = `<div class="chips">${filters.map(([key, label]) => `<button class="filter-chip" data-remove="${key}" data-focus="${summary.id}-${key}" aria-label="Remove ${escape(label)} filter">${escape(label)} ×</button>`).join("")}</div><button class="text-button" data-remove="all">Clear all ×</button>`
+    summary.querySelectorAll("[data-remove]").forEach(
+      (button) =>
+        (button.onclick = () => {
+          const key = button.dataset.remove
+          if (key === "all") reset()
+          else state[key] = defaults[key]
+          state.page = 0
+          render()
+          $(summary.id === "map-filters" ? "#group" : "#search").focus({ preventScroll: true })
+        }),
+    )
+  })
   $("#coverage").textContent =
     `${fmt(state.data.upstreamOpen)} open upstream issues covered · anomalyco/opencode → sohan-demo-org/opencode`
   saveView()
@@ -340,19 +340,25 @@ function renderChart(issues) {
     top: Math.min(...nodes.map((node) => node.y - node.r)),
     bottom: Math.max(...nodes.map((node) => node.y + node.r)),
   }
-  const scale = Math.min(930 / (bounds.right - bounds.left), (wide ? 390 : 550) / (bounds.bottom - bounds.top))
+  const scale =
+    state.group === "severity"
+      ? Math.min(140, 940 / (nodes.length * 2.2)) / nodes[0].r
+      : Math.min(930 / (bounds.right - bounds.left), (wide ? 390 : 550) / (bounds.bottom - bounds.top))
   const svg = (tag, attrs, text) => {
     const element = document.createElementNS("http://www.w3.org/2000/svg", tag)
     Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, value))
     if (text !== undefined) element.textContent = text
     return element
   }
-  nodes.forEach((node) => {
+  nodes.forEach((node, index) => {
     const r = node.r * scale
     const textScale = Math.max(1, 0.9 / Math.min(chart.clientWidth / 1000, chart.clientHeight / (wide ? 440 : 610)))
     const g = svg("g", {
       class: `bubble ${node.severity}${state.selected && groupName(state.selected) === groupName(node) ? " chosen" : ""}`,
-      transform: `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
+      transform:
+        state.group === "severity"
+          ? `translate(${((index + 0.5) * 1000) / nodes.length},${wide ? 180 : 260})`
+          : `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
       tabindex: node.key === (nodes.some((entry) => entry.key === bubbleKey) ? bubbleKey : nodes[0].key) ? "0" : "-1",
       role: "button",
       "data-key": node.key,
@@ -369,14 +375,28 @@ function renderChart(issues) {
       g.append(
         svg(
           "text",
-          { class: "bubble-count", y: -8 * textScale, "font-size": (r > 110 ? 48 : r > 56 ? 30 : 19) * textScale },
+          {
+            class: "bubble-count",
+            y: -8 * textScale,
+            "font-size": (r > 110 ? 48 : r > 56 ? 30 : 19) * textScale,
+            style: r < 24 ? "fill:var(--text)" : "",
+          },
           fmt(node.count),
         ),
       )
       const label = state.group === "severity" ? severityNames[node.severity] : names[node.area] || node.area
       if (r > 46 || state.group === "severity")
         g.append(
-          svg("text", { class: "bubble-name", y: 18 * textScale, "font-size": (r > 110 ? 19 : 15) * textScale }, label),
+          svg(
+            "text",
+            {
+              class: "bubble-name",
+              y: state.group === "severity" ? nodes[0].r * scale + 38 * textScale : 18 * textScale,
+              "font-size": (state.group === "severity" ? 19 : r > 110 ? 19 : 15) * textScale,
+              style: state.group === "severity" ? "fill:var(--text)" : "",
+            },
+            label,
+          ),
         )
       if (r > 85 && state.group !== "severity")
         g.append(
@@ -565,6 +585,7 @@ $("#export").onclick = () => {
   URL.revokeObjectURL(url)
 }
 async function load() {
+  let received = false
   await fetch("/api/issues")
     .then(async (response) => {
       const data = await response.json()
@@ -573,6 +594,7 @@ async function load() {
           data.error ||
             "Fetching the first complete GitHub snapshot. No data is available yet; retrying automatically.",
         )
+      received = true
       const changed = state.data?.updated !== data.updated
       state.data = data
       $("#notice").hidden = !data.error
@@ -595,15 +617,19 @@ async function load() {
     })
     .catch((error) => {
       $("#notice").hidden = false
-      const connection = error instanceof TypeError
-      $("#notice").textContent = connection
-        ? `${navigator.onLine ? "Cannot reach the app server" : "Your browser is offline"}. ${state.data ? "The visible data is a stale snapshot, not live counts." : "No snapshot has loaded in this browser yet."} Reconnect or use Reload; retrying automatically.`
-        : error.message
-      $("#sync-label").textContent = connection
-        ? state.data
-          ? "Connection lost · stale snapshot"
-          : "App connection unavailable"
-        : "First snapshot unavailable"
+      const connection = !received && error instanceof TypeError
+      $("#notice").textContent = received
+        ? "Issue data loaded, but the view could not render. Try Reload to rebuild the view."
+        : connection
+          ? `${navigator.onLine ? "Cannot reach the app server" : "Your browser is offline"}. ${state.data ? "The visible data is a stale snapshot, not live counts." : "No snapshot has loaded in this browser yet."} Reconnect or use Reload; retrying automatically.`
+          : error.message
+      $("#sync-label").textContent = received
+        ? "Display unavailable"
+        : connection
+          ? state.data
+            ? "Connection lost · stale snapshot"
+            : "App connection unavailable"
+          : "First snapshot unavailable"
       $("#sync-dot").classList.add("stale")
     })
 }
