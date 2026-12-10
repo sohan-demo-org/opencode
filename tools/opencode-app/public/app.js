@@ -37,6 +37,7 @@ const state = {
   group: "area",
   selected: null,
   page: 0,
+  ...history.state?.opencode,
 }
 const perPage = 20
 
@@ -66,6 +67,11 @@ function groupName(group) {
 }
 function render() {
   if (!state.data) return
+  $("#search").value = state.search
+  $("#area-filter").value = state.area
+  $("#status-filter").value = state.status
+  $("#pr-only").checked = state.pr
+  $("#group").value = state.group
   const issues = filtered()
   const rows = selected(issues)
   const all = state.data.issues
@@ -189,6 +195,24 @@ function render() {
   })
   $("#coverage").textContent =
     `${fmt(state.data.upstreamOpen)} open upstream issues covered · anomalyco/opencode → sohan-demo-org/opencode`
+  // Keep the view on its history entry so returning from GitHub restores the
+  // same selection and rows, not just the browser-restored native form inputs.
+  history.replaceState(
+    {
+      ...history.state,
+      opencode: {
+        search: state.search,
+        area: state.area,
+        severity: state.severity,
+        status: state.status,
+        pr: state.pr,
+        group: state.group,
+        selected: state.selected,
+        page: state.page,
+      },
+    },
+    "",
+  )
 }
 
 function renderChart(issues) {
@@ -434,3 +458,4 @@ setInterval(load, 60_000)
 window.addEventListener("resize", () => {
   if (state.data) renderChart(filtered())
 })
+window.addEventListener("pageshow", () => requestAnimationFrame(() => render()))
