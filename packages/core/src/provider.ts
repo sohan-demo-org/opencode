@@ -9,7 +9,9 @@ import { Npm } from "@opencode/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 import { Bus } from "./bus.js"
+import { Config } from "./config.js"
 import { Integration } from "./integration.js"
+import { ManagedPolicy } from "./managed-policy.js"
 import { State } from "./state.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { Credential } from "@opencode/schema/credential"
@@ -367,6 +369,7 @@ export interface Snapshot {
 }
 
 export interface Interface extends State.Transformable<Editor> {
+  readonly denial: (providerID: ID) => Effect.Effect<string | undefined>
   readonly get: (providerID: ID) => Effect.Effect<Info | undefined>
   readonly all: () => Effect.Effect<readonly Info[]>
   readonly available: () => Effect.Effect<readonly Info[]>
@@ -396,6 +399,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const config = yield* Config.Service
     const integrations = yield* Integration.Service
     const location = yield* Location.Service
     const state = State.create<
@@ -495,6 +499,11 @@ const layer = Layer.effect(
     // Registrations may outlive a borrowed service layer; their later disposal must
     // not query dependencies that have already closed.
     yield* Effect.addFinalizer(() => State.shutdown(state.reload()))
+    const policy = () => config.entries().pipe(Effect.map(ManagedPolicy.statements))
+    const denied = (statements: ReturnType<typeof ManagedPolicy.statements>, id: ID) => {
+      const match = ManagedPolicy.match(statements, "provider.use", id)
+      return match?.effect === "deny" ? match.message : undefined
+    }
     let cached: { records: Snapshot["records"]; value: Snapshot } | undefined
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
       while (true) {
@@ -502,10 +511,13 @@ const layer = Layer.effect(
         const records = state.get()
         // Connection presence decides availability; resolving OAuth tokens belongs to execution.
         const connections = yield* integrations.list()
+        // The config policy transform is scoped to plugin activation; it can be absent during a reload.
+        const statements = yield* policy()
         // Either fold can disable a plugin that also contributed to the other domain.
         if (revision !== integrations.revision() || records !== state.get()) continue
+        const permitted = Array.from(records.values()).filter((record) => !denied(statements, record.provider.id))
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
-        const available = Array.from(records.values()).filter((record) => {
+        const available = permitted.filter((record) => {
           if (record.provider.activation === "disabled") return false
           const integration = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
           // Never combine the previous account's discovered endpoints/models with a new connection.
@@ -522,11 +534,20 @@ const layer = Layer.effect(
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
           cached?.records === records &&
+          cached.value.records.size === permitted.length &&
+          permitted.every((record) => cached?.value.records.has(record.provider.id)) &&
           cached.value.available.length === available.length &&
           cached.value.available.every((record, index) => record === available[index])
         )
           return cached.value
-        const value = freeze({ records, available, providers: available.map((record) => record.provider) }, true)
+        const value = freeze(
+          {
+            records: new Map(permitted.map((record) => [record.provider.id, record])),
+            available,
+            providers: available.map((record) => record.provider),
+          },
+          true,
+        )
         cached = { records, value }
         return value
       }
@@ -551,17 +572,28 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),
-      all: Effect.fn("Provider.all")(() =>
-        Effect.sync(() => Array.from(state.get().values(), (record) => freeze(record.provider, true))),
-      ),
+      denial: Effect.fn("Provider.denial")((id) => policy().pipe(Effect.map((statements) => denied(statements, id)))),
+      get: Effect.fn("Provider.get")(function* (id) {
+        if (denied(yield* policy(), id)) return
+        return freeze(state.get().get(id)?.provider, true)
+      }),
+      all: Effect.fn("Provider.all")(function* () {
+        const statements = yield* policy()
+        return Array.from(state.get().values()).flatMap((record) =>
+          denied(statements, record.provider.id) ? [] : [freeze(record.provider, true)],
+        )
+      }),
       available: Effect.fn("Provider.available")(() => snapshot().pipe(Effect.map((value) => value.providers))),
       snapshot,
     })
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node, Integration.node, Location.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [Bus.node, Config.node, Integration.node, Location.node],
+})
 
 const importPackage = Effect.fn("Provider.importPackage")(function* (
   specifier: string,

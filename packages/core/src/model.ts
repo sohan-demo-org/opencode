@@ -352,13 +352,16 @@ const layer = Layer.effect(
         ),
       ),
       default: Effect.fn("Model.default")(function* () {
-        const value = yield* read()
-        const enabled = (selected: { providerID: string; modelID: string } | undefined) => {
+        const enabled = (
+          value: NonNullable<typeof cached>,
+          selected: { providerID: string; modelID: string } | undefined,
+        ) => {
           const model =
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        const configured = enabled(value.data.defaultModel)
+        const before = yield* read()
+        const configured = enabled(before, before.data.defaultModel)
         if (configured) return configured
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
         const recent = yield* db
@@ -369,8 +372,13 @@ const layer = Layer.effect(
           .limit(1)
           .get()
           .pipe(Effect.orDie)
+        const value = yield* read()
         return (
-          enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
+          enabled(value, value.data.defaultModel) ??
+          enabled(
+            value,
+            recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined,
+          ) ??
           value.available.find(supportsText)
         )
       }),
@@ -421,11 +429,7 @@ export function supportsText(model: Pick<Info, "capabilities">) {
   )
 }
 
-export function compatibility(input: unknown): Compatibility | undefined {
-  if (typeof input === "string") return { reasoningField: input }
-  if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
-  return typeof input.field === "string" ? { reasoningField: input.field } : undefined
-}
+export { compatibility } from "./aisdk-native.js"
 
 export function parse(input: string): { providerID: Provider.ID; modelID: ID } {
   const index = input.indexOf("/")

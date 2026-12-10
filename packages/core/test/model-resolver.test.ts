@@ -464,6 +464,7 @@ describe("ModelResolver", () => {
       headers: selected.headers,
     })
     const providers = Layer.mock(Provider.Service, {
+      denial: () => Effect.undefined,
       get: () => Effect.succeed(provider),
     })
     const models = Layer.mock(Model.Service, {
@@ -574,7 +575,7 @@ describe("ModelResolver", () => {
       ModelResolver.layer.pipe(
         Layer.provideMerge(
           Layer.mergeAll(
-            Layer.mock(Provider.Service, { get: () => Effect.succeed(input.provider) }),
+            Layer.mock(Provider.Service, { get: () => Effect.succeed(input.provider), denial: () => Effect.undefined }),
             Layer.mock(Model.Service, {}),
             // A provider with an identity never reads a connection of its own.
             input.integrations ?? integrations(),
@@ -1933,7 +1934,9 @@ describe("ModelResolver", () => {
       })
       const resolverLayer = ModelResolver.layer.pipe(
         Layer.provide(noIdentities),
-        Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
+        Layer.provide(
+          Layer.mock(Provider.Service, { get: () => Effect.succeed(provider), denial: () => Effect.undefined }),
+        ),
         Layer.provide(
           Layer.mock(Model.Service, {
             available: (types) =>
