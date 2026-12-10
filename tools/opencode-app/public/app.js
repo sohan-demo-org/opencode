@@ -27,6 +27,15 @@ const names = {
 }
 const severityNames = { critical: "Critical", high: "High", medium: "Medium", low: "Low", untriaged: "Untriaged" }
 const statusNames = { open: "Open", progress: "In progress", fixed: "Fixed in fork" }
+const shortNames = {
+  ...names,
+  uncategorized: "Uncat.",
+  core: "Core",
+  tui: "Terminal",
+  "sdk-api": "SDK/API",
+  "ide-acp": "IDE/ACP",
+  "sessions-storage": "Sessions",
+}
 const defaults = {
   search: "",
   area: "all",
@@ -396,15 +405,23 @@ function renderChart(issues) {
           fmt(node.count),
         ),
       )
-      const label = state.group === "severity" ? severityNames[node.severity] : names[node.area] || node.area
-      if (r > 46 || state.group === "severity")
+      const label =
+        state.group === "severity"
+          ? severityNames[node.severity]
+          : (r > 110 ? names[node.area] : shortNames[node.area]) || node.area
+      const fontSize = Math.min(
+        (state.group === "severity" || r > 110 ? 19 : 15) * textScale,
+        (r * 1.7) / (label.length * 0.55),
+      )
+      const screenScale = Math.min(chart.clientWidth / 1000, chart.clientHeight / (wide ? 440 : 610))
+      if ((r > 42 && fontSize * screenScale >= 10.5) || state.group === "severity")
         g.append(
           svg(
             "text",
             {
               class: "bubble-name",
-              y: 18 * textScale,
-              "font-size": (state.group === "severity" ? 19 : r > 110 ? 19 : 15) * textScale,
+              y: Math.min(18 * textScale, r * 0.6),
+              "font-size": fontSize,
               style: "",
             },
             label,
@@ -414,7 +431,7 @@ function renderChart(issues) {
         g.append(
           svg(
             "text",
-            { class: "bubble-caption", y: 42, "font-size": 12 },
+            { class: "bubble-caption", y: 42 * textScale, "font-size": 12 * textScale },
             `${severityNames[node.severity]} · ${node.estimated ? "includes estimates" : "upstream label"}`,
           ),
         )
