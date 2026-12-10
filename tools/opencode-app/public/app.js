@@ -305,7 +305,7 @@ function renderChart(issues) {
   $("#group-list").innerHTML = nodes
     .map(
       (node) =>
-        `<button class="group-item" data-focus="directory-${node.key}" data-key="${node.key}"><i class="swatch ${node.severity}"></i><span>${escape(groupName(node))}<small>${fmt(node.estimated)} estimated · ${fmt(node.count - node.estimated)} upstream-labelled</small></span><strong>${fmt(node.count)}</strong></button>`,
+        `<button class="group-item" data-focus="directory-${escape(node.key)}" data-key="${escape(node.key)}"><i class="swatch ${node.severity}"></i><span>${escape(groupName(node))}<small>${fmt(node.estimated)} estimated · ${fmt(node.count - node.estimated)} upstream-labelled</small></span><strong>${fmt(node.count)}</strong></button>`,
     )
     .join("")
   $("#group-list")
@@ -349,6 +349,7 @@ function renderChart(issues) {
   }
   nodes.forEach((node) => {
     const r = node.r * scale
+    const textScale = Math.max(1, 0.9 / Math.min(chart.clientWidth / 1000, chart.clientHeight / (wide ? 440 : 610)))
     const g = svg("g", {
       class: `bubble ${node.severity}${state.selected && groupName(state.selected) === groupName(node) ? " chosen" : ""}`,
       transform: `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
@@ -368,13 +369,15 @@ function renderChart(issues) {
       g.append(
         svg(
           "text",
-          { class: "bubble-count", y: r > 56 ? -7 : -1, "font-size": r > 110 ? 48 : r > 56 ? 30 : 19 },
+          { class: "bubble-count", y: -8 * textScale, "font-size": (r > 110 ? 48 : r > 56 ? 30 : 19) * textScale },
           fmt(node.count),
         ),
       )
       const label = state.group === "severity" ? severityNames[node.severity] : names[node.area] || node.area
       if (r > 46 || state.group === "severity")
-        g.append(svg("text", { class: "bubble-name", y: 18, "font-size": r > 110 ? 19 : 15 }, label))
+        g.append(
+          svg("text", { class: "bubble-name", y: 18 * textScale, "font-size": (r > 110 ? 19 : 15) * textScale }, label),
+        )
       if (r > 85 && state.group !== "severity")
         g.append(
           svg(

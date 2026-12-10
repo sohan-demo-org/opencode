@@ -1291,6 +1291,7 @@ summary {
 @media (min-width: 801px) {
   #chart {
     height: clamp(220px, calc(100dvh - 550px), 390px);
+    min-height: 0;
   }
   .map-card {
     align-self: start;
