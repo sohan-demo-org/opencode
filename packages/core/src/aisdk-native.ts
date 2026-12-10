@@ -2,6 +2,7 @@ export * as AISDKNative from "./aisdk-native.js"
 
 import { Effect, Option, Schema, Struct } from "effect"
 import { isRecord } from "@opencode/util/record"
+import type { Model } from "@opencode/schema/model"
 import type { Provider } from "./provider.js"
 
 export const AISDK_PREFIX = "aisdk:"
@@ -19,6 +20,12 @@ export function packageName(value: string | undefined) {
   if (value?.startsWith("@opencode-ai/ai/")) return value.replace("@opencode-ai/", "@opencode/")
   if (value === undefined || !isAISDK(value)) return value
   return value.slice(AISDK_PREFIX.length)
+}
+
+export function compatibility(input: unknown): Model.Compatibility | undefined {
+  if (typeof input === "string") return { reasoningField: input }
+  if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
+  return typeof input.field === "string" ? { reasoningField: input.field } : undefined
 }
 
 type Json = Schema.Schema.Type<typeof Schema.Json>

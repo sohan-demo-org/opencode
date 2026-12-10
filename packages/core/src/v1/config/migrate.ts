@@ -9,8 +9,7 @@ import { ConfigMCPV1 } from "./mcp.js"
 import { ConfigPermissionV1 } from "./permission.js"
 import { ConfigProviderV1 } from "./provider.js"
 import { ConfigProviderOptionsV1 } from "./provider-options.js"
-import { Provider } from "../../provider.js"
-import { Model } from "../../model.js"
+import { AISDKNative } from "../../aisdk-native.js"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeAgent = Schema.decodeUnknownSync(Schema.fromJsonString(ConfigAgent.Info), decodeOptions)
@@ -163,7 +162,7 @@ function migrateAzureCognitiveServicesProvider(info: ConfigProviderV1.Info) {
 
 function migrateGoogleVertexAnthropicProvider(info: ConfigProviderV1.Info) {
   const migrated = migrateStandardProvider(info)
-  const packageName = migrated.package ?? Provider.aisdk("@ai-sdk/google-vertex/anthropic")
+  const packageName = migrated.package ?? AISDKNative.aisdk("@ai-sdk/google-vertex/anthropic")
   return {
     ...migrated,
     // The current Google Vertex provider includes Gemini and Claude. Keep the Anthropic SDK on Claude models
@@ -182,8 +181,8 @@ function migrateGoogleVertexAnthropicProvider(info: ConfigProviderV1.Info) {
 
 // Built-in provider routes are already native package specifiers; only npm packages load through the AI SDK.
 function packageSpecifier(npm: string) {
-  const name = Provider.packageName(npm)
-  return name.startsWith("@opencode/ai/") ? name : Provider.aisdk(npm)
+  const name = AISDKNative.packageName(npm)
+  return name.startsWith("@opencode/ai/") ? name : AISDKNative.aisdk(npm)
 }
 
 // Renames retired provider IDs in V1 fields and the shared top-level model.
@@ -219,7 +218,7 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
       : { settings: ConfigProviderOptionsV1.model(input), body: undefined }
   const migrated = options && split(options)
   const settings = migrated?.settings
-  const compatibility = Model.compatibility(info.interleaved)
+  const compatibility = AISDKNative.compatibility(info.interleaved)
   const costs = info.cost && [
     {
       input: info.cost.input,

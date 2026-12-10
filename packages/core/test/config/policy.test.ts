@@ -6,6 +6,8 @@ import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Integration } from "@opencode/core/integration"
+import { Agent } from "@opencode/core/agent"
+import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Workspace } from "@opencode/core/workspace"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
@@ -14,12 +16,18 @@ import { Bus } from "@opencode/core/bus"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
+import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
+import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Credential } from "@opencode/core/credential"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { WebSearch } from "@opencode/core/websearch"
 import { WebSearchExa } from "@opencode/core/plugin/websearch/exa"
 import { WebSearchTinyFish } from "@opencode/core/plugin/websearch/tinyfish"
-import { Effect, Schema } from "effect"
+import { Deferred, Effect, Fiber, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
@@ -225,6 +233,77 @@ describe("ConfigPolicyPlugin.Plugin", () => {
       yield* bus.publish(Event.Updated, {})
       yield* waitUntil(catalog.get(Provider.ID.openai).pipe(Effect.map((provider) => provider !== undefined)))
     }).pipe(Effect.provide(Config.testLayer([document(provider("deny", "openai"))]))),
+  )
+
+  it.effect("keeps provider denies in force while a plugin generation is replaced", () =>
+    Effect.gen(function* () {
+      const config = yield* Effect.context<Config.Service | Credential.Service | WebSearch.Service | Bus.Service>()
+      const test = yield* Config.Test
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const resolver = yield* ModelResolver.Service
+      const runner = yield* SessionRunnerModel.Service
+      const plugins = yield* Plugin.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const bus = yield* Bus.Service
+      const chat = Model.ID.make("chat")
+      yield* catalog.transform((editor) => {
+        for (const id of [Provider.ID.openai, Provider.ID.anthropic]) {
+          editor.update(id, (info) => {
+            info.activation = "enabled"
+            info.package = "@opencode/ai/providers/openai"
+          })
+          editor.models.update(id, chat, () => {})
+        }
+      })
+      const selected = yield* models.get(Provider.ID.openai, chat)
+      if (!selected) throw new Error("expected openai model before policy was loaded")
+      const session = yield* sessions.create({ location })
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID: session.id,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: selected.providerID, id: selected.id }),
+        started: 0,
+      })
+      yield* test.setEntries([document(provider("deny", "*"), provider("allow", "anthropic"))])
+
+      const policy = {
+        ...ConfigPolicyPlugin.Plugin,
+        revision: "internal",
+        effect: (host: Parameters<typeof ConfigPolicyPlugin.Plugin.effect>[0]) =>
+          ConfigPolicyPlugin.Plugin.effect(host).pipe(Effect.provide(config)),
+      }
+      yield* plugins.activate([{ id: "local", revision: "1", effect: () => Effect.void }, policy])
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const reloading = yield* plugins
+        .activate([
+          {
+            id: "local",
+            revision: "2",
+            effect: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          },
+          policy,
+        ])
+        .pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(entered)
+        expect((yield* catalog.available()).map((info) => info.id)).toEqual([Provider.ID.anthropic])
+        expect(yield* catalog.get(Provider.ID.openai)).toBeUndefined()
+        expect((yield* models.available()).map((info) => info.providerID)).toEqual([Provider.ID.anthropic])
+        expect(yield* models.get(Provider.ID.openai, chat)).toBeUndefined()
+        expect((yield* resolver.fallback())?.providerID).toBe(Provider.ID.anthropic)
+        expect((yield* resolver.resolveModel(selected).pipe(Effect.flip)).message).toBe(
+          "Blocked by configuration policy",
+        )
+        expect((yield* runner.select(session, models.available).pipe(Effect.flip)).message).toBe(
+          "Model unavailable: openai/chat",
+        )
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+      yield* Fiber.join(reloading)
+    }),
   )
 
   it.effect("denies permissions matched as action:resource", () =>

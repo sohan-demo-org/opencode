@@ -545,7 +545,12 @@ export const layer = Layer.effect(
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
     }
+    const assertAllowed = Effect.fnUntraced(function* (providerID: Provider.ID) {
+      const denial = yield* providers.denial(providerID)
+      if (denial) return yield* new Integration.AuthorizationError({ cause: new Error(denial) })
+    })
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
+      yield* assertAllowed(selected.providerID)
       const provider = yield* providers.get(selected.providerID)
       // Read on every resolve, not when config loads, so each request carries the identity's current token.
       const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
@@ -595,6 +600,7 @@ export const layer = Layer.effect(
         credential,
         dependencies,
       )
+      yield* assertAllowed(selected.providerID)
       return {
         model,
         ref: Ref.make({
@@ -624,12 +630,14 @@ export const layer = Layer.effect(
         credential === undefined &&
         !hasConfiguredAuth(runtimeInfo) &&
         usesAPIKeyAuth(runtimeInfo.package)
-      return yield* fromCatalogMedia(
+      const model = yield* fromCatalogMedia(
         keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
         byKind(kind),
         credential,
         dependencies,
       )
+      yield* assertAllowed(info.providerID)
+      return model
     })
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
       const model = yield* models.default()

@@ -45,6 +45,7 @@ const runtime = LanguageModel.make({
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
 const providers = Layer.mock(Provider.Service, {
+  denial: () => Effect.undefined,
   get: () => Effect.undefined,
 })
 const models = Layer.mock(Model.Service, {
@@ -328,6 +329,7 @@ describe("image and decision generation", () => {
     })(),
   )
   const mediaProviders = Layer.mock(Provider.Service, {
+    denial: () => Effect.undefined,
     get: (providerID) =>
       Effect.succeed(
         Provider.Info.make({
