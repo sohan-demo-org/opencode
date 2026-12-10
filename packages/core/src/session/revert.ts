@@ -39,9 +39,16 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
     if (original) {
       for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
     }
-    if (input.files !== false) for (const [file, tree] of next) restore.set(file, tree)
+    if (input.files !== false) for (const [file, tree] of next.files) restore.set(file, tree)
     if (restore.size) yield* snapshot.restore({ files: restore })
-    const paths = input.files === false ? [] : Array.from(next.keys())
+    const paths = input.files === false ? [] : [...next.files.keys()]
+    const skippedFiles = input.files !== false && next.skipped.size ? [...next.skipped].sort() : undefined
+    if (skippedFiles)
+      yield* Effect.logWarning("Revert left files with unattributed changes untouched", {
+        sessionID: input.session.id,
+        messageID: input.messageID,
+        skippedFiles,
+      })
     const files = original
       ? yield* snapshot.diff({ from: original, to: (yield* snapshot.capture()) ?? original, paths })
       : []
@@ -49,6 +56,7 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
       messageID: input.messageID,
       snapshot: original,
       files,
+      ...(skippedFiles ? { skippedFiles } : {}),
     } satisfies SessionSchema.Info["revert"]
     yield* bus.publish(SessionEvent.RevertEvent.Staged, {
       sessionID: input.session.id,
@@ -105,10 +113,19 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
     .all()
     .pipe(Effect.orDie)
   const files = new Map<RelativePath, Snapshot.ID>()
+  const skipped = new Set<RelativePath>()
   for (const row of rows) {
     const message = SessionHistory.decodeMessageRowSync(row)
     if (message.type !== "assistant" || !message.snapshot?.start) continue
-    for (const file of message.snapshot.files ?? []) if (!files.has(file)) files.set(file, message.snapshot.start)
+    const owned = new Set(message.snapshot.ownedFiles)
+    for (const file of message.snapshot.files ?? []) {
+      if (!owned.has(file)) {
+        files.delete(file)
+        skipped.add(file)
+        continue
+      }
+      if (!skipped.has(file) && !files.has(file)) files.set(file, message.snapshot.start)
+    }
   }
-  return files
+  return { files, skipped }
 })

@@ -258,6 +258,9 @@ function sanitize(data: Data): Data {
       revert: data.info.revert
         ? {
             ...data.info.revert,
+            skippedFiles: data.info.revert.skippedFiles?.map((file, index) =>
+              RelativePath.make(redact("revert-skipped-file", String(index), file)),
+            ),
             files: data.info.revert.files?.map((file, index) => ({
               ...file,
               file: redact("revert-file", String(index), file.file),

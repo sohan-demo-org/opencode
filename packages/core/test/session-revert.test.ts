@@ -2,7 +2,10 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Deferred, Effect, Fiber, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { ai, LanguageModel } from "@opencode/ai/effect"
+import { TestLLM } from "@opencode/ai/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -14,14 +17,18 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { Provider } from "@opencode/core/provider"
-import { AbsolutePath } from "@opencode/core/schema"
+import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionStep } from "@opencode/core/session/runner/step"
 import { Snapshot } from "@opencode/core/snapshot"
+import { Tool as SessionTool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -31,27 +38,126 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      CodeModeRepl.node,
-      Job.node,
-      SessionProjector.node,
-      SessionInbox.node,
-      Session.node,
-      LocationServiceMap.node,
-    ]),
-    [
-      Bus.node.replace(Bus.configured({ persist: true })),
-      Global.node.replace(tempGlobalLayer),
-      SessionExecution.node.replace(SessionExecution.noopLayer),
-      offlineModels,
-    ],
+  Layer.merge(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        CodeModeRepl.node,
+        Job.node,
+        SessionProjector.node,
+        SessionInbox.node,
+        Session.node,
+        LocationServiceMap.node,
+        ToolOutput.node,
+      ]),
+      [
+        Bus.node.replace(Bus.configured({ persist: true })),
+        Global.node.replace(tempGlobalLayer),
+        SessionExecution.node.replace(SessionExecution.noopLayer),
+        offlineModels,
+      ],
+    ),
+    TestLLM.testLayer(),
   ),
 )
 
 describe("Session.revert files", () => {
+  for (const fixture of [
+    { edit: false, files: undefined, skipped: ["other.txt", "untracked.txt"] },
+    { edit: false, files: false, skipped: undefined },
+    { edit: true, files: undefined, skipped: ["other.txt", "untracked.txt"] },
+  ]) {
+    it.live(
+      `preserves external edits (${fixture.edit ? "edit tool" : "read-only shell"}, files=${fixture.files})`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const directory = path.join(tmp.path, "project")
+          const own = path.join(directory, "own.txt")
+          const other = path.join(directory, "other.txt")
+          const untracked = path.join(directory, "untracked.txt")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(directory)
+            await Promise.all([fs.writeFile(own, "original\n"), fs.writeFile(other, "original\n")])
+            await $`git init -q`.cwd(directory).quiet()
+            await $`git -c core.fsmonitor=false add own.txt other.txt`.cwd(directory).quiet()
+          })
+          const session = yield* Session.Service
+          const db = (yield* Database.Service).db
+          const bus = yield* Bus.Service
+          const llm = yield* TestLLM.Test
+          const created = yield* session.create({
+            location: { directory: AbsolutePath.make(directory) },
+            permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          })
+          const prompt = yield* session.prompt({ sessionID: created.id, text: "Use a tool", resume: false })
+          yield* SessionInbox.promote(db, bus, created.id, "steer")
+          yield* Effect.gen(function* () {
+            const plugins = yield* Plugin.Service
+            yield* plugins.awaitActivation
+            const registry = yield* SessionTool.Service
+            const tools = yield* registry.snapshot(undefined, { tools: { direct: new Set(["edit"]) } })
+            const steps = yield* SessionStep.make
+            const model = SessionRunnerModel.resolved(
+              LanguageModel.make({
+                id: "test-model",
+                provider: "test",
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+              }),
+              {
+                capabilities: { tools: true, input: ["text"], output: ["text"] },
+                limit: { context: 100_000, output: 1_000 },
+                cost: [],
+              },
+            )
+            yield* llm.push(
+              fixture.edit
+                ? TestLLM.toolCall("call-file", "edit", { path: "own.txt", oldString: "original", newString: "edited" })
+                : TestLLM.toolCall("call-file", "shell", { command: "ls", description: "list" }),
+            )
+            yield* steps.attempt({
+              isLocationClosed: () => false,
+              sessionID: created.id,
+              assistantMessageID: SessionMessage.ID.create(),
+              agent: Agent.defaultID,
+              model,
+              prepared: {
+                retry: () => Effect.void,
+                request: ai.request({ model: model.model, prompt: "Run one tool" }),
+                options: {},
+                executeTool: (call) =>
+                  Effect.gen(function* () {
+                    yield* Effect.promise(() =>
+                      Promise.all([fs.writeFile(other, "external edit\n"), fs.writeFile(untracked, "external new\n")]),
+                    )
+                    if (fixture.edit) return yield* tools.execute(call)
+                    const result = yield* Effect.promise(() => $`ls`.cwd(directory).text())
+                    return { content: [{ type: "text" as const, text: result }] }
+                  }),
+              },
+              retry: () => Effect.succeed({ retry: false }),
+              recoverContinuation: true,
+              recoverOverflow: Effect.succeed(false),
+              recoverSignature: Effect.succeed(false),
+            })
+          }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
+
+          expect(yield* Effect.promise(() => fs.readFile(own, "utf8"))).toBe(fixture.edit ? "edited\n" : "original\n")
+          const revert = yield* session.revert.stage({
+            sessionID: created.id,
+            messageID: prompt.id,
+            files: fixture.files,
+          })
+          expect(revert.skippedFiles?.map(String)).toEqual(fixture.skipped)
+          expect(revert.files?.map((file) => file.file)).toEqual(fixture.edit ? ["own.txt"] : [])
+          expect(yield* Effect.promise(() => fs.readFile(own, "utf8"))).toBe("original\n")
+          expect(yield* Effect.promise(() => fs.readFile(other, "utf8"))).toBe("external edit\n")
+          expect(yield* Effect.promise(() => fs.readFile(untracked, "utf8"))).toBe("external new\n")
+        }),
+    )
+  }
+
   it.live(
     "undoes and restores a file rename without losing either path",
     () =>
@@ -101,6 +207,7 @@ describe("Session.revert files", () => {
             tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             snapshot: after,
             files: yield* snapshot.files({ from: before, to: after }),
+            ownedFiles: [RelativePath.make("old name.txt"), RelativePath.make("new name.txt")],
           })
 
           yield* Effect.promise(() => Bun.write(path.join(directory, "unrelated.txt"), "Keep this later edit.\n"))

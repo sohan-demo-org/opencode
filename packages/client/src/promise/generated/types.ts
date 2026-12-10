@@ -601,6 +601,7 @@ export type SessionRevert = {
   partID?: string
   snapshot?: SnapshotID
   files?: Array<FileDiffInfo>
+  skippedFiles?: Array<RelativePath>
 }
 
 export type GenerateImageOutput2 = { type: "image"; data: PromptBase64; mime: string; name?: string }
@@ -1803,6 +1804,7 @@ export type SessionStepEnded = {
     tokens: TokenUsageInfo
     snapshot?: SnapshotID
     files?: Array<RelativePath>
+    ownedFiles?: Array<RelativePath>
   }
 }
 
@@ -1824,6 +1826,7 @@ export type SessionStepFailed = {
     tokens?: TokenUsageInfo
     snapshot?: SnapshotID
     files?: Array<RelativePath>
+    ownedFiles?: Array<RelativePath>
   }
 }
 
@@ -3274,7 +3277,7 @@ export type SessionMessageAssistant = {
   agent: AgentID
   model: ModelRef
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
-  snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
+  snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath>; ownedFiles?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
   rawFinish?: string
   native?: SessionMessageNative
@@ -4491,6 +4494,7 @@ export type ExperimentalSessionImportInput = {
         readonly status: "added" | "deleted" | "modified"
         readonly more?: true
       }>
+      readonly skippedFiles?: ReadonlyArray<string>
     }
     readonly location: { readonly directory: string }
   }

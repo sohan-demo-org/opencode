@@ -233,27 +233,31 @@ export const Plugin = {
                         Effect.orElseSucceed(() => false),
                       ))
                     if (change.type === "delete")
-                      yield* change.target.environment.files
-                        .remove(change.target.absolute)
-                        .pipe(Effect.mapError((error) => fail(`Failed to delete ${change.target.resource}`, error)))
+                      yield* change.target.environment.files.remove(change.target.absolute).pipe(
+                        Effect.mapError((error) => fail(`Failed to delete ${change.target.resource}`, error)),
+                        Effect.andThen(FileMutation.recordWrite(change.target)),
+                      )
                     if (change.type !== "delete") {
                       const written = recased ? change.target : target
                       yield* written.environment.files
                         .write(written.absolute, new TextEncoder().encode(change.content))
-                        .pipe(Effect.mapError((error) => fail(`Failed to write ${target.resource}`, error)))
+                        .pipe(
+                          Effect.mapError((error) => fail(`Failed to write ${target.resource}`, error)),
+                          Effect.andThen(FileMutation.recordWrite(written)),
+                        )
                     }
                     if (moveTarget && recased)
-                      yield* change.target.environment.files
-                        .move(change.target.absolute, moveTarget.absolute)
-                        .pipe(Effect.mapError((error) => fail(`Failed to rename ${change.target.resource}`, error)))
+                      yield* change.target.environment.files.move(change.target.absolute, moveTarget.absolute).pipe(
+                        Effect.mapError((error) => fail(`Failed to rename ${change.target.resource}`, error)),
+                        Effect.andThen(FileMutation.recordWrite(moveTarget)),
+                      )
                     if (moveTarget && !recased)
-                      yield* change.target.environment.files
-                        .remove(change.target.absolute)
-                        .pipe(
-                          Effect.mapError((error) =>
-                            fail(`Wrote ${moveTarget.resource} but failed to remove ${change.target.resource}`, error),
-                          ),
-                        )
+                      yield* change.target.environment.files.remove(change.target.absolute).pipe(
+                        Effect.mapError((error) =>
+                          fail(`Wrote ${moveTarget.resource} but failed to remove ${change.target.resource}`, error),
+                        ),
+                        Effect.andThen(FileMutation.recordWrite(change.target)),
+                      )
                     completed.push(target.resource)
                   }),
                 { discard: true },

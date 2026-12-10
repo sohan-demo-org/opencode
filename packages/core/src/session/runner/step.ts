@@ -1,5 +1,6 @@
 export * as SessionStep from "./step.js"
 
+import path from "path"
 import {
   AI,
   AIError,
@@ -12,7 +13,10 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
+import { FileMutation } from "../../file-mutation.js"
+import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
+import { AbsolutePath } from "../../schema.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -84,6 +88,7 @@ export const make = Effect.gen(function* () {
   const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
 
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
@@ -111,6 +116,7 @@ export const make = Effect.gen(function* () {
       started,
     })
     let endsTurn = false
+    const writes = new Set<AbsolutePath>()
     const toolRuns: Array<{
       readonly call: ToolCall
       readonly fiber: Fiber.Fiber<void, Permission.DeclinedError | QuestionTool.CancelledError>
@@ -134,14 +140,16 @@ export const make = Effect.gen(function* () {
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.prepared.request.toolChoice?.type === "none")
         return new Tool.Error({ message: "Tools are disabled after the maximum agent steps" })
-      return input.prepared.executeTool({
-        sessionID: input.sessionID,
-        agent: input.agent,
-        messageID: input.assistantMessageID,
-        call,
-        progress: (update) => publisher.progress(call.id, update),
-        cancel: cancel.effect,
-      })
+      return input.prepared
+        .executeTool({
+          sessionID: input.sessionID,
+          agent: input.agent,
+          messageID: input.assistantMessageID,
+          call,
+          progress: (update) => publisher.progress(call.id, update),
+          cancel: cancel.effect,
+        })
+        .pipe(Effect.provideService(FileMutation.Writes, writes))
     }
 
     // Provider and tool fibers retain per-source order without a shared writer queue.
@@ -405,9 +413,13 @@ export const make = Effect.gen(function* () {
                     .files({ from: startSnapshot, to: snapshot })
                     .pipe(Effect.orElseSucceed(() => undefined))
               : undefined
+          const ownedFiles =
+            files && location && writes.size
+              ? files.filter((file) => writes.has(AbsolutePath.make(path.resolve(location.project.directory, file))))
+              : undefined
           const usage = record.finish ? SessionUsage.record(record.finish.usage, input.model.cost) : undefined
           if (usage) yield* Effect.annotateCurrentSpan("opencode.usage.cost_usd", usage.cost)
-          if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files })
+          if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files, ownedFiles })
           if (record.finish && usage && !record.failure)
             yield* bus.publish(SessionEvent.Step.Ended, {
               sessionID: input.sessionID,
@@ -418,6 +430,7 @@ export const make = Effect.gen(function* () {
               ...usage,
               snapshot,
               files,
+              ownedFiles,
             })
         }
 

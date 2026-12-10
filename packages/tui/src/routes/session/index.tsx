@@ -1328,7 +1328,13 @@ export function Session(props: {
               const restored = await restorePrompt(message)
               await client.api.session.interrupt({ sessionID })
               await client.api.experimental.session.wait({ sessionID })
-              await client.api.session.revert.stage({ sessionID, messageID: message.id })
+              const revert = await client.api.session.revert.stage({ sessionID, messageID: message.id })
+              if (revert.skippedFiles?.length)
+                toast.show({
+                  title: "Revert left files untouched",
+                  message: revert.skippedFiles.join(", "),
+                  variant: "warning",
+                })
               appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
             })()
         void undo.catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
