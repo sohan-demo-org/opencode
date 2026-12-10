@@ -1,0 +1,13 @@
+{
+  "name": "opencode-issue-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node --check server.mjs && node --check data.mjs && node --check public/app.js",
+    "start": "node server.mjs",
+    "test": "node --test data.test.mjs"
+  },
+  "dependencies": {
+    "d3-hierarchy": "3.1.2"
+  }
+}
