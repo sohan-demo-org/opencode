@@ -353,6 +353,57 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  for (const added of ["new.txt", "café.txt"]) {
+    testEffect(Layer.empty).live(`preserves newly unignored files during restore alongside ${added}`, () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const project = path.join(tmp.path, "project")
+          const ignore = path.join(project, ".gitignore")
+          const env = path.join(project, ".env")
+          const build = path.join(project, "build", "out.js")
+          const created = path.join(project, added)
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(build), { recursive: true })
+            await fs.writeFile(ignore, ".env\nbuild/\n")
+            await initGit(project, true)
+            await fs.writeFile(env, "SECRET=keep-me\n")
+            await fs.writeFile(build, "built\n")
+          })
+          yield* Effect.gen(function* () {
+            const snapshot = yield* Snapshot.Service
+            const before = yield* snapshot.capture()
+            yield* Effect.promise(async () => {
+              await fs.writeFile(ignore, "node_modules/\n")
+              await fs.writeFile(created, "new\n")
+            })
+            const after = yield* snapshot.capture()
+            if (!before || !after) throw new globalThis.Error("capture failed")
+            const changed = yield* snapshot.files({ from: before, to: after })
+            expect(changed).toEqual(
+              [".env", ".gitignore", "build/out.js", added].toSorted().map((file) => RelativePath.make(file)),
+            )
+
+            yield* snapshot.restore({ files: new Map(changed.map((file) => [file, before])) })
+            expect(yield* read(ignore)).toBe(".env\nbuild/\n")
+            expect(yield* exists(env)).toBe(true)
+            expect(yield* read(env)).toBe("SECRET=keep-me\n")
+            expect(yield* read(build)).toBe("built\n")
+            expect(yield* exists(created)).toBe(false)
+
+            const undone = yield* snapshot.capture()
+            if (!undone) throw new globalThis.Error("capture failed")
+            const redo = yield* snapshot.diff({ from: after, to: undone, paths: changed })
+            yield* snapshot.restore({ files: new Map(redo.map((file) => [RelativePath.make(file.file), after])) })
+            expect(yield* read(ignore)).toBe("node_modules/\n")
+            expect(yield* read(env)).toBe("SECRET=keep-me\n")
+            expect(yield* read(build)).toBe("built\n")
+            expect(yield* read(created)).toBe("new\n")
+          }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+        }),
+      ),
+    )
+  }
+
   testEffect(Layer.empty).live("restores and diffs a selection too long for one command line", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

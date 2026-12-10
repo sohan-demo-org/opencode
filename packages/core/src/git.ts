@@ -62,6 +62,12 @@ export interface CaptureInput {
   readonly maximumUntrackedFileBytes?: number
 }
 
+interface RestoreInput {
+  readonly repository: Repository
+  readonly files: ReadonlyMap<RelativePath, TreeID>
+  readonly ignores?: Repository
+}
+
 export class OperationError extends Schema.TaggedError<OperationError>()("Git.OperationError", {
   operation: Schema.Literals([
     "clone",
@@ -177,10 +183,7 @@ export interface Interface {
       paths?: readonly RelativePath[]
       maxTotalPatchBytes?: number
     }) => Effect.Effect<readonly FileDiff.Info[], OperationError>
-    readonly restore: (input: {
-      repository: Repository
-      files: ReadonlyMap<RelativePath, TreeID>
-    }) => Effect.Effect<void, OperationError>
+    readonly restore: (input: RestoreInput) => Effect.Effect<void, OperationError>
   }
   readonly objects: {
     /**
@@ -1124,18 +1127,26 @@ const layer = Layer.effect(
 
     /** Batched paths cost one ls-tree and one checkout per source tree instead of two processes per file. */
     const restore = Effect.fn("Git.tree.restore")(
-      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
+      (input: RestoreInput) =>
         locked(
           input.repository,
           Effect.gen(function* () {
             if (!input.files.size) return
-            if (!canBatchRestore([...input.files.keys()]))
+            if (!canBatchRestore([...input.files.keys()])) {
+              const entries = [...input.files]
+              const ignoreFile = (file: RelativePath) => path.posix.basename(file) === ".gitignore"
+              // Keep the order of potentially colliding paths, but restore ignore rules before checking them.
               return yield* Effect.forEach(
-                input.files,
+                input.ignores
+                  ? entries.toSorted(([a], [b]) => Number(ignoreFile(b)) - Number(ignoreFile(a)))
+                  : entries,
                 ([file, tree]) =>
                   Effect.gen(function* () {
-                    if (!(yield* hasEntry(input.repository, tree, file)))
+                    if (!(yield* hasEntry(input.repository, tree, file))) {
+                      if (input.ignores && (yield* ignored({ repository: input.ignores, paths: [file] })).has(file))
+                        return
                       return yield* removePath(input.repository, file)
+                    }
                     yield* withTemporaryIndex(input.repository, (index) =>
                       repositoryOperation(
                         "restore",
@@ -1149,6 +1160,7 @@ const layer = Layer.effect(
                   }),
                 { discard: true },
               )
+            }
             const groups = new Map<TreeID, RelativePath[]>()
             input.files.forEach((tree, file) => groups.set(tree, [...(groups.get(tree) ?? []), file]))
             const plan = yield* Effect.forEach(groups, ([tree, files]) =>
@@ -1176,8 +1188,11 @@ const layer = Layer.effect(
                   { discard: true },
                 ),
               )
+            // Checkouts restore .gitignore before we decide whether an absent path was excluded from its snapshot.
+            const absent = plan.flatMap((item) => item.absent)
+            const skipped = input.ignores ? yield* ignored({ repository: input.ignores, paths: absent }) : undefined
             yield* Effect.forEach(
-              plan.flatMap((item) => item.absent),
+              absent.filter((file) => !skipped?.has(file)),
               (file) => removePath(input.repository, file),
               { concurrency: 16, discard: true },
             )
