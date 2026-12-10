@@ -116,6 +116,20 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run lint:effect-simplifications
 
+      - name: Install ripgrep
+        if: github.repository != 'anomalyco/opencode' && runner.os == 'Linux'
+        run: |
+          version=16.0.0
+          asset="ripgrep-${version}-x86_64-unknown-linux-musl"
+          dir=$(mktemp -d)
+          archive="$dir/$asset.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/BurntSushi/ripgrep/releases/download/$version/$asset.tar.gz" --output "$archive"
+          echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check
+          tar -xzf "$archive" --strip-components=1 -C "$dir" "$asset/rg"
+          rm "$archive"
+          echo "$dir" >> "$GITHUB_PATH"
+
       - name: Configure git identity
         run: |
           git config --global user.email "bot@opencode.ai"
