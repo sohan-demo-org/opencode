@@ -27,26 +27,84 @@ const names = {
 }
 const severityNames = { critical: "Critical", high: "High", medium: "Medium", low: "Low", untriaged: "Untriaged" }
 const statusNames = { open: "Open", progress: "In progress", fixed: "Fixed in fork" }
-const state = {
-  data: null,
+const defaults = {
   search: "",
   area: "all",
   severity: "all",
   status: "all",
   pr: false,
-  group: "area",
+  group: "severity",
   selected: null,
   page: 0,
-  ...history.state?.opencode,
+}
+const state = {
+  data: null,
+  ...readView(),
 }
 const perPage = 20
+let bubbleKey = ""
+const issueCount = (count) => `${fmt(count)} ${count === 1 ? "issue" : "issues"}`
 
-function filtered() {
+function readView() {
+  const params = new URLSearchParams(location.search)
+  const view = { ...defaults }
+  for (const key of ["search", "area", "severity", "status", "group"]) if (params.has(key)) view[key] = params.get(key)
+  if (!Object.hasOwn(severityNames, view.severity)) view.severity = "all"
+  if (!Object.hasOwn(statusNames, view.status)) view.status = "all"
+  if (view.group !== "severity") view.group = "area"
+  view.pr = params.get("pr") === "1"
+  view.page = Math.max(0, Number.parseInt(params.get("page"), 10) || 0)
+  if (Object.hasOwn(severityNames, params.get("selectedSeverity")))
+    view.selected = { area: params.get("selectedArea") || "uncategorized", severity: params.get("selectedSeverity") }
+  return view
+}
+function saveView() {
+  const url = new URL(location.href)
+  for (const key of [...Object.keys(defaults), "selectedArea", "selectedSeverity"]) url.searchParams.delete(key)
+  for (const key of ["search", "area", "severity", "status", "group"])
+    if (state[key] !== defaults[key]) url.searchParams.set(key, state[key])
+  if (state.pr) url.searchParams.set("pr", "1")
+  if (state.page) url.searchParams.set("page", state.page)
+  if (state.selected) {
+    url.searchParams.set("selectedArea", state.selected.area)
+    url.searchParams.set("selectedSeverity", state.selected.severity)
+  }
+  const view = Object.fromEntries(Object.keys(defaults).map((key) => [key, state[key]]))
+  if (url.href !== location.href) history.pushState({ opencode: view }, "", url)
+  else history.replaceState({ opencode: view }, "", url)
+}
+function explore() {
+  const url = new URL(location.href)
+  if (url.hash !== "#issues") {
+    url.hash = "issues"
+    history.pushState(history.state, "", url)
+  }
+  $("#issues-title").focus({ preventScroll: true })
+  $("#issues").scrollIntoView({
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  })
+}
+function focusBubble() {
+  const bubble =
+    [...document.querySelectorAll(".bubble")].find((element) => element.dataset.key === bubbleKey) ||
+    $(".bubble.chosen") ||
+    $(".bubble")
+  bubble?.focus({ preventScroll: true })
+}
+function chooseGroup(group) {
+  state.selected = { area: group.area, severity: group.severity }
+  bubbleKey = group.key
+  state.page = 0
+  render()
+  focusBubble()
+}
+
+function filtered(includeStatus = true) {
   return state.data.issues.filter(
     (issue) =>
       (state.area === "all" || issue.area === state.area) &&
       (state.severity === "all" || issue.severity === state.severity) &&
-      (state.status === "all" || issue.status === state.status) &&
+      (!includeStatus || state.status === "all" || issue.status === state.status) &&
       (!state.pr || issue.prs.length) &&
       `${issue.number} ${issue.title}`.toLowerCase().includes(state.search.toLowerCase().replace(/^#/, "")),
   )
@@ -67,13 +125,23 @@ function groupName(group) {
 }
 function render() {
   if (!state.data) return
+  const focus = document.activeElement
+  const restore = focus.closest?.(
+    "#legend, #selection-stats, #group-list, #active-fixes, #filter-summary, #map-filters, #issue-rows",
+  )
+    ? focus.dataset.focus || focus.id
+    : null
+  const focusedBubble = focus.closest?.(".bubble")?.dataset.key
   $("#search").value = state.search
-  $("#area-filter").value = state.area
+  $("#area-filter").value = state.selected && state.group === "area" ? state.selected.area : state.area
+  $("#severity-filter").value = state.selected?.severity || state.severity
   $("#status-filter").value = state.status
   $("#pr-only").checked = state.pr
   $("#group").value = state.group
-  const issues = filtered()
-  const rows = selected(issues)
+  // Status narrows the explorer, not the comparative map or group totals.
+  const issues = filtered(false)
+  const groupRows = selected(issues)
+  const rows = groupRows.filter((issue) => state.status === "all" || issue.status === state.status)
   const all = state.data.issues
   $("#total").textContent = fmt(all.length)
   Object.keys(statusNames).forEach((status) => {
@@ -87,7 +155,7 @@ function render() {
   $("#legend").innerHTML = Object.entries(severityNames)
     .map(
       ([key, label]) =>
-        `<button class="legend-item ${state.severity === key ? "active" : ""}" data-severity="${key}" aria-pressed="${state.severity === key}"><i class="swatch ${key}"></i>${label}<span>${fmt(all.filter((issue) => issue.severity === key).length)}</span></button>`,
+        `<button class="legend-item ${state.severity === key ? "active" : ""}" data-focus="legend-${key}" data-severity="${key}" aria-pressed="${state.severity === key}"><i class="swatch ${key}"></i>${label}<span>${fmt(issues.filter((issue) => issue.severity === key).length)}</span></button>`,
     )
     .join("")
   $("#legend")
@@ -101,16 +169,26 @@ function render() {
         }),
     )
   renderChart(issues)
-  $("#selection-name").textContent = state.selected ? groupName(state.selected) : "All issues"
-  $("#selection-copy").textContent = state.selected
-    ? "A closer look at this slice of the backlog."
-    : "Select a circle to explore a product area and its severity."
-  $("#selection-count").textContent = fmt(rows.length)
+  const estimated = issues.filter((issue) => issue.severitySource === "estimated").length
+  $("#severity-note").textContent =
+    `${fmt(estimated)} estimated · ${fmt(issues.length - estimated)} upstream-labelled. Estimates use title wording; labels always win. Status filters apply to the list only.`
+  $("#selection-name").textContent = state.selected
+    ? groupName(state.selected)
+    : state.area !== "all"
+      ? names[state.area] || state.area
+      : state.severity !== "all"
+        ? severityNames[state.severity]
+        : issues.length === all.length
+          ? "All issues"
+          : "Filtered issues"
+  $("#selection-copy").textContent =
+    `${issueCount(rows.length)} in the list${state.status !== "all" ? ` · ${statusNames[state.status]}` : ""}. Group totals below include every status.`
+  $("#selection-count").textContent = fmt(groupRows.length)
   $("#clear-selection").hidden = !state.selected
   $("#selection-stats").innerHTML = Object.entries(statusNames)
     .map(
       ([key, name]) =>
-        `<button data-status="${key}"><span>${name}</span><strong>${fmt(rows.filter((issue) => issue.status === key).length)}</strong></button>`,
+        `<button data-focus="status-${key}" data-status="${key}" aria-pressed="${state.status === key}"><span>${name}</span><strong>${fmt(groupRows.filter((issue) => issue.status === key).length)}</strong></button>`,
     )
     .join("")
   $("#selection-stats")
@@ -122,17 +200,17 @@ function render() {
           state.page = 0
           $("#status-filter").value = state.status
           render()
-          $("#issues").scrollIntoView({ behavior: "smooth" })
+          explore()
         }),
     )
-  const active = all.filter((issue) => issue.status === "progress")
+  const active = groupRows.filter((issue) => issue.status === "progress")
   $("#flight-count").textContent = active.length
   $("#active-fixes").innerHTML =
     active
       .slice(0, 2)
       .map(
         (issue) =>
-          `<button class="active-fix" data-number="${issue.number}"><span class="fix-symbol">↗</span><span><span class="fix-title">${escape(issue.title)}</span><small>#${issue.number} <span>· ${issue.prs.some((pr) => pr.state === "open") ? "Pull request open" : "Work started · PR pending"}</span></small></span></button>`,
+          `<button class="active-fix" data-focus="fix-${issue.number}" data-number="${issue.number}"><span class="fix-symbol">↓</span><span><span class="fix-title">${escape(issue.title)}</span><small>#${issue.number} <span>· ${issue.prs.some((pr) => pr.state === "open") ? "Pull request open" : "Work started · PR pending"}</span></small></span></button>`,
       )
       .join("") || '<p class="muted">No active fixes right now.</p>'
   if (active.length > 2)
@@ -149,15 +227,14 @@ function render() {
           state.search = button.dataset.number
           $("#search").value = state.search
           render()
-          $("#issues").scrollIntoView({ behavior: "smooth" })
+          explore()
         }),
     )
   $(".all-fixes")?.addEventListener("click", () => {
-    reset()
     state.status = "progress"
     $("#status-filter").value = "progress"
     render()
-    $("#issues").scrollIntoView({ behavior: "smooth" })
+    explore()
   })
   $("#results-count").textContent = fmt(rows.length)
   const last = Math.max(0, Math.ceil(rows.length / perPage) - 1)
@@ -169,7 +246,7 @@ function render() {
     .slice(state.page * perPage, (state.page + 1) * perPage)
     .map(
       (issue) =>
-        `<tr><td><a class="issue-link" href="${issue.url}" target="_blank" rel="noreferrer">${escape(issue.title)} <span>↗</span></a><small class="issue-id">#${issue.number} <span>· ${escape(issue.type)}</span></small></td><td>${escape(names[issue.area] || issue.area)}</td><td><span class="severity-label"><i class="swatch ${issue.severity}"></i>${severityNames[issue.severity]}</span></td><td><span class="status ${issue.status}">${statusNames[issue.status]}</span></td><td>${issue.prs.length ? issue.prs.map((pr) => `<a class="pr-link" href="${pr.url}" target="_blank" rel="noreferrer" title="${escape(pr.title)}">↗ #${pr.number} <small>${pr.state}</small></a>`).join("") : `<span class="no-pr">${issue.status === "progress" ? "PR pending" : "—"}</span>`}</td></tr>`,
+        `<tr><td data-label="Issue"><a class="issue-link" data-focus="issue-${issue.number}" href="${issue.url}" target="_blank" rel="noreferrer">${escape(issue.title)} <span>↗</span></a><small class="issue-id">#${issue.number} <span>· ${escape(issue.type)}</span></small></td><td data-label="Product area">${escape(names[issue.area] || issue.area)}</td><td data-label="Severity"><span class="severity-label"><i class="swatch ${issue.severity}"></i>${severityNames[issue.severity]}</span><small class="severity-source" title="${escape(issue.severityReason || "")}">${issue.severitySource === "estimated" ? "Estimated · title heuristic" : "Upstream label"}</small></td><td data-label="Status"><span class="status ${issue.status}">${statusNames[issue.status]}</span></td><td data-label="Fork pull requests">${issue.prs.length ? issue.prs.map((pr) => `<a class="pr-link" data-focus="pr-${issue.number}-${pr.number}" href="${pr.url}" target="_blank" rel="noreferrer" aria-label="Fork PR #${pr.number}: ${escape(pr.title)} — ${pr.state}">#${pr.number} ${escape(pr.title)} <small>· ${pr.state} ↗</small></a>`).join("") : `<span class="no-pr">${issue.status === "progress" ? "PR pending" : "—"}</span>`}</td></tr>`,
     )
     .join("")
   $("#table-empty").hidden = rows.length > 0
@@ -179,48 +256,43 @@ function render() {
   $("#previous").disabled = state.page === 0
   $("#next").disabled = state.page === last
   const filters = [
-    state.selected && groupName(state.selected),
-    state.area !== "all" && (names[state.area] || state.area),
-    state.severity !== "all" && severityNames[state.severity],
-    state.status !== "all" && statusNames[state.status],
-    state.pr && "With fork PRs",
-    state.search && `Search: ${state.search}`,
-  ].filter(Boolean)
-  $("#filter-summary").hidden = !filters.length
-  $("#filter-summary").innerHTML =
-    `${escape(filters.join(" / "))} <button class="text-button" id="clear-filters">Clear all ×</button>`
-  $("#clear-filters")?.addEventListener("click", () => {
-    reset()
-    render()
-  })
+    ["selected", state.selected && groupName(state.selected)],
+    ["area", state.area !== "all" && (names[state.area] || state.area)],
+    ["severity", state.severity !== "all" && severityNames[state.severity]],
+    ["status", state.status !== "all" && `${statusNames[state.status]} (list)`],
+    ["pr", state.pr && "With fork PRs"],
+    ["search", state.search && `Search: ${state.search}`],
+  ]
+    .filter(([, label]) => label)
+    [($("#filter-summary"), $("#map-filters"))].forEach((summary) => {
+      summary.hidden = !filters.length
+      summary.innerHTML = `<div class="chips">${filters.map(([key, label]) => `<button class="filter-chip" data-remove="${key}" data-focus="${summary.id}-${key}" aria-label="Remove ${escape(label)} filter">${escape(label)} ×</button>`).join("")}</div><button class="text-button" data-remove="all">Clear all ×</button>`
+      summary.querySelectorAll("[data-remove]").forEach(
+        (button) =>
+          (button.onclick = () => {
+            const key = button.dataset.remove
+            if (key === "all") reset()
+            else state[key] = defaults[key]
+            state.page = 0
+            render()
+            $(summary.id === "map-filters" ? "#group" : "#search").focus({ preventScroll: true })
+          }),
+      )
+    })
   $("#coverage").textContent =
     `${fmt(state.data.upstreamOpen)} open upstream issues covered · anomalyco/opencode → sohan-demo-org/opencode`
-  // Keep the view on its history entry so returning from GitHub restores the
-  // same selection and rows, not just the browser-restored native form inputs.
-  history.replaceState(
-    {
-      ...history.state,
-      opencode: {
-        search: state.search,
-        area: state.area,
-        severity: state.severity,
-        status: state.status,
-        pr: state.pr,
-        group: state.group,
-        selected: state.selected,
-        page: state.page,
-      },
-    },
-    "",
-  )
+  saveView()
+  if (focusedBubble) focusBubble()
+  if (restore) document.querySelector(`[data-focus="${CSS.escape(restore)}"]`)?.focus({ preventScroll: true })
 }
 
 function renderChart(issues) {
   const groups = new Map()
   issues.forEach((issue) => {
     const key = state.group === "severity" ? issue.severity : `${issue.area}:${issue.severity}`
-    if (!groups.has(key)) groups.set(key, { key, area: issue.area, severity: issue.severity, count: 0 })
+    if (!groups.has(key)) groups.set(key, { key, area: issue.area, severity: issue.severity, count: 0, estimated: 0 })
     groups.get(key).count++
+    groups.get(key).estimated += Number(issue.severitySource === "estimated")
   })
   const nodes = [...groups.values()]
     .sort((a, b) => b.count - a.count)
@@ -229,6 +301,22 @@ function renderChart(issues) {
   chart.replaceChildren()
   $("#tooltip").hidden = true
   $("#chart-empty").hidden = nodes.length > 0
+  $("#group-count").textContent = `(${nodes.length})`
+  $("#group-list").innerHTML = nodes
+    .map(
+      (node) =>
+        `<button class="group-item" data-focus="directory-${node.key}" data-key="${node.key}"><i class="swatch ${node.severity}"></i><span>${escape(groupName(node))}<small>${fmt(node.estimated)} estimated · ${fmt(node.count - node.estimated)} upstream-labelled</small></span><strong>${fmt(node.count)}</strong></button>`,
+    )
+    .join("")
+  $("#group-list")
+    .querySelectorAll("button")
+    .forEach(
+      (button) =>
+        (button.onclick = () => {
+          chooseGroup(groups.get(button.dataset.key))
+          $("#view-issues").focus()
+        }),
+    )
   if (!nodes.length) return
   d3.packSiblings(nodes)
   const wide = window.innerWidth > 800
@@ -264,16 +352,19 @@ function renderChart(issues) {
     const g = svg("g", {
       class: `bubble ${node.severity}${state.selected && groupName(state.selected) === groupName(node) ? " chosen" : ""}`,
       transform: `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
-      tabindex: "0",
+      tabindex: node.key === (nodes.some((entry) => entry.key === bubbleKey) ? bubbleKey : nodes[0].key) ? "0" : "-1",
       role: "button",
+      "data-key": node.key,
       "aria-pressed": Boolean(state.selected && groupName(state.selected) === groupName(node)),
-      "aria-label": `${groupName(node)}: ${node.count} issues. Select to inspect.`,
+      "aria-label": `${groupName(node)}: ${issueCount(node.count)}. ${node.estimated} estimated, ${node.count - node.estimated} upstream-labelled. Select to inspect.`,
     })
+    const target = Math.max(r + 4, 12 / Math.min(chart.clientWidth / 1000, chart.clientHeight / (wide ? 440 : 610)))
     g.append(
-      svg("title", {}, `${groupName(node)} · ${fmt(node.count)} issues`),
-      svg("circle", { r: Math.max(2, r - 2) }),
+      svg("circle", { r, class: "bubble-fill" }),
+      svg("circle", { r: target, class: "bubble-ring" }),
+      svg("circle", { r: target, class: "bubble-target" }),
     )
-    if (r > 24) {
+    if (r > 24 || state.group === "severity") {
       g.append(
         svg(
           "text",
@@ -282,32 +373,57 @@ function renderChart(issues) {
         ),
       )
       const label = state.group === "severity" ? severityNames[node.severity] : names[node.area] || node.area
-      if (r > 46) g.append(svg("text", { class: "bubble-name", y: 18, "font-size": r > 110 ? 19 : 13 }, label))
+      if (r > 46 || state.group === "severity")
+        g.append(svg("text", { class: "bubble-name", y: 18, "font-size": r > 110 ? 19 : 15 }, label))
       if (r > 85 && state.group !== "severity")
         g.append(
-          svg("text", { class: "bubble-caption", y: 42, "font-size": 12 }, `${severityNames[node.severity]} severity`),
+          svg(
+            "text",
+            { class: "bubble-caption", y: 42, "font-size": 12 },
+            `${severityNames[node.severity]} · ${node.estimated ? "includes estimates" : "upstream label"}`,
+          ),
         )
     }
-    const choose = () => {
-      state.selected = { area: node.area, severity: node.severity }
-      state.page = 0
-      render()
-      $(".bubble.chosen")?.focus({ preventScroll: true })
-    }
+    const choose = () => chooseGroup(node)
     g.addEventListener("click", choose)
     g.addEventListener("keydown", (event) => {
       if (["Enter", " "].includes(event.key)) {
         event.preventDefault()
         choose()
       }
+      if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault()
+        const index = nodes.indexOf(node)
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? nodes.length - 1
+              : (index + (["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1) + nodes.length) % nodes.length
+        bubbleKey = nodes[next].key
+        chart
+          .querySelectorAll(".bubble")
+          .forEach((bubble) => bubble.setAttribute("tabindex", bubble.dataset.key === bubbleKey ? "0" : "-1"))
+        focusBubble()
+      }
     })
-    g.addEventListener("pointermove", (event) => {
+    const showTip = (event) => {
       const tip = $("#tooltip"),
         box = $(".chart-wrap").getBoundingClientRect()
       tip.hidden = false
-      tip.textContent = `${groupName(node)} · ${fmt(node.count)} issues · Click to explore`
-      tip.style.left = `${Math.min(Math.max(8, event.clientX - box.left + 12), Math.max(8, box.width - tip.offsetWidth - 8))}px`
-      tip.style.top = `${Math.max(4, event.clientY - box.top - 48)}px`
+      tip.textContent = `${groupName(node)} · ${issueCount(node.count)} · ${fmt(node.estimated)} estimated / ${fmt(node.count - node.estimated)} upstream-labelled`
+      const bounds = g.getBoundingClientRect()
+      tip.style.left = `${Math.min(Math.max(8, (event.clientX ?? bounds.left) - box.left + 12), Math.max(8, box.width - tip.offsetWidth - 8))}px`
+      tip.style.top = `${Math.max(4, (event.clientY ?? bounds.top) - box.top - tip.offsetHeight - 10)}px`
+    }
+    g.addEventListener("pointermove", showTip)
+    g.addEventListener("focus", (event) => {
+      bubbleKey = node.key
+      chart.querySelectorAll(".bubble").forEach((bubble) => bubble.setAttribute("tabindex", bubble === g ? "0" : "-1"))
+      showTip(event)
+    })
+    g.addEventListener("blur", () => {
+      $("#tooltip").hidden = true
     })
     g.addEventListener("pointerleave", () => {
       $("#tooltip").hidden = true
@@ -321,7 +437,7 @@ function resetSelection() {
   state.page = 0
 }
 function reset() {
-  Object.assign(state, { search: "", area: "all", severity: "all", status: "all", pr: false, selected: null, page: 0 })
+  Object.assign(state, { ...defaults, group: state.group })
   $("#search").value = ""
   $("#area-filter").value = "all"
   $("#status-filter").value = "all"
@@ -336,10 +452,11 @@ document.querySelectorAll(".reset").forEach(
 )
 $("#search").oninput = (event) => {
   state.search = event.target.value
-  resetSelection()
+  state.page = 0
   render()
 }
 $("#area-filter").onchange = (event) => {
+  state.severity = state.selected?.severity || state.severity
   state.area = event.target.value
   resetSelection()
   render()
@@ -349,9 +466,15 @@ $("#status-filter").onchange = (event) => {
   state.page = 0
   render()
 }
+$("#severity-filter").onchange = (event) => {
+  state.area = state.selected && state.group === "area" ? state.selected.area : state.area
+  state.severity = event.target.value
+  resetSelection()
+  render()
+}
 $("#pr-only").onchange = (event) => {
   state.pr = event.target.checked
-  resetSelection()
+  state.page = 0
   render()
 }
 $("#group").onchange = (event) => {
@@ -362,8 +485,16 @@ $("#group").onchange = (event) => {
 $("#clear-selection").onclick = () => {
   resetSelection()
   render()
+  focusBubble()
 }
-$("#view-issues").onclick = () => $("#issues").scrollIntoView({ behavior: "smooth" })
+$("#view-issues").onclick = explore
+$("#back-map").onclick = () => {
+  const url = new URL(location.href)
+  url.hash = "map"
+  history.pushState(history.state, "", url)
+  $("#map").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })
+  focusBubble()
+}
 $("#previous").onclick = () => {
   state.page--
   render()
@@ -382,6 +513,15 @@ document.querySelectorAll("[data-quick]").forEach(
     }),
 )
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    $("#tooltip").hidden = true
+    if (state.selected) {
+      event.preventDefault()
+      resetSelection()
+      render()
+      focusBubble()
+    }
+  }
   if (event.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
     event.preventDefault()
     $("#search").focus()
@@ -393,11 +533,16 @@ $("#export").onclick = () => {
     issue.title,
     names[issue.area] || issue.area,
     severityNames[issue.severity],
+    issue.severitySource,
+    issue.severityReason,
     statusNames[issue.status],
     issue.url,
     issue.prs.map((pr) => pr.url).join(" "),
   ])
-  const csv = [["Issue", "Title", "Area", "Severity", "Status", "URL", "Fork PRs"], ...rows]
+  const csv = [
+    ["Issue", "Title", "Area", "Severity", "Severity source", "Severity reasoning", "Status", "URL", "Fork PRs"],
+    ...rows,
+  ]
     .map((row) =>
       row
         .map(
@@ -423,7 +568,7 @@ async function load() {
       if (!response.ok)
         throw new Error(
           data.error ||
-            "Syncing all GitHub pages. The first load can take a minute; this page will update automatically.",
+            "Fetching the first complete GitHub snapshot. No data is available yet; retrying automatically.",
         )
       const changed = state.data?.updated !== data.updated
       state.data = data
@@ -447,8 +592,15 @@ async function load() {
     })
     .catch((error) => {
       $("#notice").hidden = false
-      $("#notice").textContent = error.message
-      $("#sync-label").textContent = "Waiting for GitHub"
+      const connection = error instanceof TypeError
+      $("#notice").textContent = connection
+        ? `${navigator.onLine ? "Cannot reach the app server" : "Your browser is offline"}. ${state.data ? "The visible data is a stale snapshot, not live counts." : "No snapshot has loaded in this browser yet."} Reconnect or use Reload; retrying automatically.`
+        : error.message
+      $("#sync-label").textContent = connection
+        ? state.data
+          ? "Connection lost · stale snapshot"
+          : "App connection unavailable"
+        : "First snapshot unavailable"
       $("#sync-dot").classList.add("stale")
     })
 }
@@ -456,6 +608,22 @@ $("#reload").onclick = load
 void load()
 setInterval(load, 60_000)
 window.addEventListener("resize", () => {
-  if (state.data) renderChart(filtered())
+  if (state.data) renderChart(filtered(false))
 })
-window.addEventListener("pageshow", () => requestAnimationFrame(() => render()))
+window.addEventListener("popstate", () => {
+  Object.assign(state, readView())
+  render()
+  if (location.hash === "#issues") {
+    $("#issues-title").focus({ preventScroll: true })
+    $("#issues").scrollIntoView({ behavior: "instant" })
+  } else {
+    $("#map").scrollIntoView({ behavior: "instant" })
+    focusBubble()
+  }
+})
+window.addEventListener("pageshow", () =>
+  requestAnimationFrame(() => {
+    Object.assign(state, readView())
+    render()
+  }),
+)

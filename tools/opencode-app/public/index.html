@@ -62,7 +62,7 @@
           ><strong id="fixed-count">—</strong><small>A linked pull request was merged</small>
         </button>
       </section>
-      <section class="landscape" aria-label="Interactive issue bubble chart">
+      <section id="map" class="landscape" aria-label="Interactive issue bubble chart">
         <div class="map-card">
           <div class="section-heading">
             <div>
@@ -78,11 +78,14 @@
             >
           </div>
           <div id="legend" class="legend" aria-label="Filter by severity"></div>
+          <p id="severity-note" class="chart-note"></p>
+          <div id="map-filters" class="filter-summary map-filters" hidden></div>
           <div class="chart-wrap">
             <svg
               id="chart"
               viewBox="0 0 1000 610"
-              aria-label="Issue groups. Select a circle to inspect its issues."
+              role="group"
+              aria-label="Issue groups. Use arrow keys to move, Enter to select, and Escape to clear."
             ></svg>
             <div id="chart-empty" class="chart-empty" hidden>
               No issues match these filters.<br /><button class="text-button reset">Clear filters</button>
@@ -92,9 +95,13 @@
           <div class="map-footer">
             <span
               ><span class="small-circle"></span><span class="small-circle larger"></span> Sized to compare, not ranked
-              by position</span
-            ><button class="text-button reset">Reset view ↗</button>
+              by position · Arrow keys move between groups</span
+            ><button class="text-button reset">Reset view ↺</button>
           </div>
+          <details class="group-directory">
+            <summary>Browse every group <span id="group-count"></span></summary>
+            <div id="group-list"></div>
+          </details>
         </div>
         <aside class="detail-card">
           <div class="detail-top">
@@ -105,10 +112,10 @@
           <p id="selection-copy" class="muted">Select a circle to explore a product area and its severity.</p>
           <div class="selection-total"><strong id="selection-count">—</strong><span>tracked issues</span></div>
           <div id="selection-stats" class="selection-stats"></div>
-          <button id="view-issues" class="primary">Explore issues <span>↗</span></button>
+          <button id="view-issues" class="primary">Explore issues <span>↓</span></button>
           <div class="aside-section">
             <div class="aside-heading">
-              <h3>Fixes in flight</h3>
+              <h3>Fixes in this view</h3>
               <span id="flight-count">—</span>
             </div>
             <div id="active-fixes"><p class="muted">Loading active work…</p></div>
@@ -127,9 +134,12 @@
         <div class="section-heading">
           <div>
             <p class="eyebrow">FROM LANDSCAPE TO ACTION</p>
-            <h2 id="issues-title">Issue explorer <span id="results-count"></span></h2>
+            <h2 id="issues-title" tabindex="-1">Issue explorer <span id="results-count"></span></h2>
           </div>
-          <button id="export" class="secondary">Export CSV ↓</button>
+          <div class="explorer-actions">
+            <button id="back-map" class="secondary">↑ Back to map</button
+            ><button id="export" class="secondary">Export CSV ↓</button>
+          </div>
         </div>
         <div class="filters">
           <label class="search"
@@ -142,7 +152,14 @@
             /><kbd>/</kbd></label
           ><select id="area-filter" aria-label="Filter by product area">
             <option value="all">All areas</option></select
-          ><select id="status-filter" aria-label="Filter by status">
+          ><select id="severity-filter" aria-label="Filter by severity">
+            <option value="all">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+            <option value="untriaged">Untriaged</option></select
+          ><select id="status-filter" aria-label="Filter issue list by status">
             <option value="all">All statuses</option>
             <option value="open">Open</option>
             <option value="progress">In progress</option>
@@ -188,7 +205,12 @@
             Open = no active work or merged fork fix. In progress = an open fork PR or a maintainer-declared active
             issue. Fixed = a merged fork PR, even if the upstream issue remains open. Closed, unmerged PRs are not
             fixes. Only explicit anomalyco/opencode issue references in fork PR titles and descriptions are linked. No
-            severity label means Untriaged; severity is never guessed. Issues with multiple areas use the first area
+            severity label uses an estimated severity, never an upstream label. Estimates use issue-title wording:
+            possible security exposure or data loss → Critical; crashes, hangs or blocked startup → High; documentation,
+            cosmetic or enhancement wording → Low; other issues → Medium by default, with impact unverified. These
+            deterministic triage hints are not confirmed impact; upstream labels always win. Bubble area is exactly
+            proportional to count; transparent targets are at least 24 pixels wide. Status filters apply only to the
+            issue list, so group status totals remain comparable. Issues with multiple areas use the first area
             alphabetically to avoid double-counting. Data refreshes every 5 minutes; the browser checks for the latest
             complete snapshot every minute.
           </p>

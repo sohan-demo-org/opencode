@@ -1,6 +1,6 @@
 # OpenCode app
 
-A standalone maintainer dashboard, separate from the shipped OpenCode clients. It includes every open upstream issue, packs area/severity groups into proportional bubbles, and links fixes from the fork. Unlabelled issues are explicitly untriaged. The explorer supports search, filters, pagination and CSV export.
+A standalone maintainer dashboard, separate from the shipped OpenCode clients. It includes every open upstream issue, packs severity or area/severity groups into proportional bubbles, and links fixes from the fork. Missing severity labels get explicitly marked estimates. The explorer supports shareable URLs, search, composable filters, pagination and CSV export.
 
 ## Run
 
@@ -23,9 +23,12 @@ The production server serves the static frontend and API on the same port. It fe
 - **Fixed in fork:** at least one merged fork PR, even when upstream remains open.
 - Closed upstream issues remain in the dashboard only if an open or merged fork PR references them. Closing an unmerged PR is not a fix.
 - PR titles/descriptions must explicitly reference `anomalyco/opencode#123` or `https://github.com/anomalyco/opencode/issues/123`. Bare issue numbers refer to the fork and are ignored.
-- Highest explicit severity wins. Missing severity is **Untriaged**, not low. For multiple areas, the first alphabetically is used so totals are disjoint.
+- Highest explicit severity wins. Missing severity receives an **Estimated** triage hint based on the issue title (and feature/enhancement type label). Possible data loss, corruption or security exposure → Critical; crashes, hangs and blocked startup → High; documentation, cosmetic and enhancement wording → Low; other titles → Medium by default, with impact explicitly unverified. These estimates are not confirmed impact and never override upstream severity labels. Their provenance and reasoning are included in the API, table and CSV; aggregate estimated/upstream counts appear in the legend note, tooltips and group directory.
+- For multiple areas, the first alphabetically is used so totals are disjoint.
 
-The circle's area is proportional to its issue count. Each circle is one area × severity, or one severity in the alternative grouping. A two-pixel visual gap separates adjacent circles; positions have no ranking meaning. Global controls filter the map; selecting a circle filters the detail panel and explorer.
+The filled circle's area is exactly proportional to its issue count (no minimum visual radius or subtractive gap). Transparent targets are at least 24px across, with a separate contrasting focus ring. Positions have no ranking meaning. Severity grouping is the presentation-friendly default; product area is the detailed alternative, with a fully labelled group directory for tiny groups. Arrow keys/Home/End move within the map's single tab stop, Enter/Space select, and Escape/Clear return to the originating circle.
+
+Search, area, severity and PR controls filter the map. Selecting a circle narrows the detail panel and explorer without changing the map. **Status only filters the issue list**: comparative group totals and circle sizes remain stable. Fixes in this view follow the selected slice, not global totals. Each filter has a removable chip above the map and list. URL query parameters retain the full view on reload, shared links and browser Back/Forward; Explore and Back to map move focus and respect reduced-motion preferences. At narrow widths or browser zoom, table rows reflow into cards instead of horizontal panning.
 
 ## Verification
 

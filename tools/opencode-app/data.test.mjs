@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { normalize, references } from "./data.mjs"
+import { normalize, references, estimateSeverity } from "./data.mjs"
 
 const issue = (number, labels = [], state = "open") => ({
   number,
@@ -30,9 +30,20 @@ test("all open issues survive, even without labels; areas never double count", (
   const result = normalize([issue(1), labelled, labelled], [])
   assert.equal(result.length, 2)
   assert.equal(result[0].area, "uncategorized")
-  assert.equal(result[0].severity, "untriaged")
+  assert.equal(result[0].severity, "medium")
+  assert.equal(result[0].severitySource, "estimated")
   assert.equal(result[1].area, "core")
   assert.equal(result[1].severity, "high")
+  assert.equal(result[1].severitySource, "upstream")
+})
+test("severity estimates explain their provenance and never override an upstream label", () => {
+  assert.equal(estimateSeverity("Undo deletes ignored files").severity, "critical")
+  assert.equal(estimateSeverity("App crashes at startup").severity, "high")
+  assert.equal(estimateSeverity("Docs spelling correction").severity, "low")
+  assert.match(estimateSeverity("Unexpected behavior").severityReason, /impact not established/)
+  const result = normalize([{ ...issue(1, ["severity:low"]), title: "App crashes at startup" }], [])[0]
+  assert.equal(result.severity, "low")
+  assert.equal(result.severitySource, "upstream")
 })
 test("active work and open PRs are in progress, closed unmerged PRs never mean fixed", () => {
   const result = normalize(

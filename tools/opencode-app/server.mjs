@@ -2,7 +2,7 @@ import { createServer } from "node:http"
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { normalize, references } from "./data.mjs"
+import { normalize, references, estimateSeverity } from "./data.mjs"
 
 const run = promisify(execFile)
 const root = new URL("./", import.meta.url)
@@ -13,6 +13,17 @@ await mkdir(new URL("data/", root), { recursive: true })
 await readFile(cache, "utf8")
   .then((data) => {
     snapshot.data = JSON.parse(data)
+    // Upgrade a prior complete cache without waiting for a full GitHub fetch.
+    snapshot.data.issues = snapshot.data.issues.map((issue) =>
+      issue.severitySource
+        ? issue
+        : {
+            ...issue,
+            ...(issue.severity === "untriaged"
+              ? estimateSeverity(issue.title, issue.type)
+              : { severitySource: "upstream", severityReason: `Upstream severity:${issue.severity} label` }),
+          },
+    )
   })
   .catch(() => {})
 
@@ -51,7 +62,9 @@ async function refresh() {
       console.log(`Synced ${data.issues.length} issues and ${prs.length} fork PRs`)
     })
     .catch(() => {
-      snapshot.error = "GitHub sync failed. Showing the last complete snapshot; retrying automatically."
+      snapshot.error = snapshot.data
+        ? "GitHub sync failed. Showing the last complete snapshot; retrying automatically."
+        : "GitHub sync failed before the first complete snapshot. No issue data is available yet; retrying automatically."
       console.error(snapshot.error)
     })
     .finally(() => {
