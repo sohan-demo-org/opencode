@@ -714,6 +714,44 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("asks for external file paths before Bash file operands or redirects can write", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "shell", resource: "*", effect: "allow" },
+              { action: "external_directory", resource: "*", effect: "ask" },
+            ]
+          }),
+        )
+        const operand = path.join(fixture.outside, "operand.txt")
+        const redirect = path.join(fixture.outside, "redirect.txt")
+        for (const [command, target] of [
+          [`touch '${operand}'`, operand],
+          [`printf hello > '${redirect}'`, redirect],
+        ] as const) {
+          const rejected = yield* runPermissionCommand(registry, command, target, ["reject"])
+          expect(rejected.requests).toMatchObject([
+            { action: "external_directory", resources: [path.join(fixture.outside, "*")] },
+          ])
+          expect(Exit.isFailure(rejected.exit)).toBe(true)
+          expect(yield* Effect.promise(() => Bun.file(target).exists())).toBe(false)
+
+          const allowed = yield* runPermissionCommand(registry, command, target, ["once"])
+          expect(allowed.requests).toMatchObject([
+            { action: "external_directory", resources: [path.join(fixture.outside, "*")] },
+          ])
+          expect(allowed.exit).toMatchObject({
+            _tag: "Success",
+            value: { status: "completed", metadata: { exit: 0 } },
+          })
+          expect(yield* Effect.promise(() => Bun.file(target).exists())).toBe(true)
+        }
+      }),
+    ))
+
   test("a numeric symlink operand still reaches outside without an external-directory prompt", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
@@ -975,6 +1013,34 @@ describe("ShellTool ordinary shell syntax", () => {
 
   const pwsh = process.env.SHELL_SCAN_PWSH ?? Bun.which("pwsh") ?? Bun.which("powershell")
   const test = pwsh ? permissionIt.live : permissionIt.live.skip
+  test("PowerShell: asks for Set-Content's external directory with shell commands allowed", () =>
+    withScanner(
+      (registry, fixture) =>
+        Effect.gen(function* () {
+          const agents = yield* Agent.Service
+          yield* agents.transform((editor) =>
+            editor.update(toolIdentity.agent, (agent) => {
+              agent.permissions = [
+                { action: "shell", resource: "*", effect: "allow" },
+                { action: "external_directory", resource: "*", effect: "ask" },
+              ]
+            }),
+          )
+          const target = path.join(fixture.outside, "out file.txt")
+          const command = `Set-Content "${target}" "x" -Encoding utf8`
+          const result = yield* runPermissionCommand(registry, command, target, ["once"])
+          expect(result.requests).toMatchObject([
+            { action: "external_directory", resources: [path.join(fixture.outside, "*").replaceAll("\\", "/")] },
+          ])
+          expect(result.exit).toMatchObject({
+            _tag: "Success",
+            value: { status: "completed", metadata: { exit: 0 } },
+          })
+          expect((yield* Effect.promise(() => Bun.file(target).text())).trim()).toBe("x")
+        }),
+      pwsh ?? "pwsh",
+    ))
+
   for (const command of [
     'Write-Output "$(Write-Output hello)"',
     "function Show-Value { Write-Output hello }; Show-Value",

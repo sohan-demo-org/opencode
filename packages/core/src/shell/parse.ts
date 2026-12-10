@@ -10,6 +10,9 @@ import { Wildcard } from "../util/wildcard.js"
 
 type Part = { type: string; text: string; raw: string; unquotedTilde?: boolean }
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
+const BASH_FILE_COMMANDS = new Set(["cat", "cp", "mkdir", "mv", "rm", "rmdir", "touch"])
+const POWERSHELL_CONTENT_COMMANDS = new Set(["add-content", "clear-content", "get-content", "set-content"])
+const POWERSHELL_PATH_FLAG_RE = /^-p(?:ath|at|a)?:?$/i
 const POWERSHELL_LITERAL_FLAG_RE =
   /^-(?:lp|l(?:i(?:t(?:e(?:r(?:a(?:l(?:p(?:a(?:t(?:h)?)?)?)?)?)?)?)?)?)?|psp(?:a(?:t(?:h)?)?)?):?$/i
 const POWERSHELL_STACK_FLAG_RE = /^-(?:stack(?:name|nam|na|n)?|st):?$/i
@@ -17,6 +20,7 @@ const POWERSHELL_STACK_FLAG_RE = /^-(?:stack(?:name|nam|na|n)?|st):?$/i
 export type Result = {
   commands: Array<{ resource: string; save: string }>
   directories: string[]
+  paths?: string[]
 }
 
 export class OpaqueError extends Schema.TaggedError<OpaqueError>()("ShellParse.OpaqueError", {
@@ -162,7 +166,16 @@ export function scan(
     if (scanned.kind === "opaque") return yield* new OpaqueError({ reason: scanned.reason })
 
     const output: Result = { commands: [], directories: [] }
+    const paths = new Set<string>()
+    const addPath = (raw: string, word: string) => {
+      if (powershell ? hasPowerShellDotWildcard(raw) : !isStaticBashWord(raw)) return
+      const candidate = powershell ? word : word.replaceAll("$", "\0")
+      if (!candidate || !(rules.isAbsolute(candidate) || /^(?:\.\.[\\/]|~(?:[\\/]|$))/.test(candidate))) return
+      const resolved = directoryArgument(candidate, powershell, cwd, shell, raw.startsWith("~"), home, rules)
+      if (resolved) paths.add(resolved)
+    }
     for (const item of scanned.commands) {
+      for (const redirect of item.redirects ?? []) addPath(redirect.raw, redirect.word)
       // Declarations are skipped as standalone permission resources, while nested substitutions remain.
       if (item.declaration) continue
       if (item.redirectPrefixEnd !== undefined) {
@@ -209,6 +222,21 @@ export function scan(
               unquotedTilde: raw.startsWith("~"),
             }
           })
+      if (powershell && POWERSHELL_CONTENT_COMMANDS.has(parts[0]?.text.toLowerCase())) {
+        const args = parts.slice(1)
+        const pathFlag = args.findIndex(
+          (part) =>
+            part.type === "command_parameter" &&
+            (POWERSHELL_LITERAL_FLAG_RE.test(part.text) || POWERSHELL_PATH_FLAG_RE.test(part.text)),
+        )
+        const operand = pathFlag >= 0 ? args[pathFlag + 1] : args[0]
+        if (operand?.type === "word") addPath(operand.raw, operand.text)
+      }
+      if (!powershell && BASH_FILE_COMMANDS.has(item.words[0] ?? "")) {
+        for (const [index, raw] of item.rawWords.entries()) {
+          if (index > 0) addPath(raw, item.words[index] ?? raw)
+        }
+      }
       const directoryCommand = unwrapDirectoryCommand(powershell ? words : item.rawWords, parts, powershell)
       if (directoryCommand) {
         const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home, rules)
@@ -237,7 +265,7 @@ export function scan(
         save,
       })
     }
-    return output
+    return paths.size ? { ...output, paths: [...paths] } : output
   })
 }
 
@@ -505,7 +533,7 @@ function directoryArgs(
         return { directories, complete }
       }
       literalFlag = POWERSHELL_LITERAL_FLAG_RE.test(part.text)
-      pathFlag = literalFlag || /^-p(?:ath|at|a)?:?$/i.test(part.text)
+      pathFlag = literalFlag || POWERSHELL_PATH_FLAG_RE.test(part.text)
       continue
     }
     sawOperand = true
