@@ -21,6 +21,7 @@ export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sour
     ...(sources.system ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
     ...sources.project.map((root) => root.path),
+    ...(sources.additional ? [sources.additional] : []),
   ]
   const paths = new Set(
     [
@@ -42,6 +43,7 @@ export function plan(sources: ConfigDiscovery.Sources) {
     ...(sources.system?.present ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
     ...sources.project.filter((root) => root.present).map((root) => root.path),
+    ...(sources.additional ? [sources.additional] : []),
   ]
   const files = [
     ...(sources.system ? [sources.system.path] : []),

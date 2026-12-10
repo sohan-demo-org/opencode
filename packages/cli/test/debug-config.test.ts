@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
 import { redactConfig } from "../src/commands/handlers/debug/redact"
+import { isolatedEnv } from "./fixture/environment"
 import { renderHelp } from "./fixture/help"
 
 describe("debug config command", () => {
@@ -18,6 +19,36 @@ describe("debug config command", () => {
     expect(config.stdout).toContain("List configuration sources")
     expect(config.stdout).not.toContain("--reveal-secrets")
   })
+
+  test("loads XDG and OPENCODE_CONFIG_DIR in order from a standalone server", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-config-"))
+    const project = path.join(import.meta.dir, "..")
+    const env = isolatedEnv(root, { OPENCODE_DISABLE_PROJECT_CONFIG: "1" })
+    const global = path.join(root, "xdg-config", "opencode", "opencode.json")
+    const extra = path.join(root, "config", "opencode.json")
+    const sources = [
+      { path: global, references: { "global-only": "./global-only", shared: "./global-shared" } },
+      { path: extra, references: { "env-only": "./env-only", shared: "./env-shared" } },
+    ]
+    try {
+      for (const source of sources) {
+        await fs.mkdir(path.dirname(source.path), { recursive: true })
+        await fs.writeFile(source.path, JSON.stringify({ references: source.references }))
+      }
+      const result = await cli(["--standalone", "debug", "config"], project, env)
+      expect(result.exitCode, result.stderr).toBe(0)
+      expect(
+        JSON.parse(result.stdout)
+          .filter((entry: { path?: string }) => entry.path === global || entry.path === extra)
+          .map((entry: { path: string; info: { references: unknown } }) => ({
+            path: entry.path,
+            references: entry.info.references,
+          })),
+      ).toEqual(sources)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   test("prints config entries from the invoking directory without reordering permissions", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-config-"))
@@ -117,7 +148,7 @@ test("redacts URL credentials and credential environment variables without mutat
   expect(input.mcp.remote.url).toBe("https://user:pass@example.com/mcp")
 })
 
-async function cli(args: string[], cwd = path.join(import.meta.dir, ".."), env?: Record<string, string>) {
+async function cli(args: string[], cwd = path.join(import.meta.dir, ".."), env?: Record<string, string | undefined>) {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd,
     env: { ...process.env, ...env },
