@@ -33,7 +33,7 @@ const defaults = {
   severity: "all",
   status: "all",
   pr: false,
-  group: "severity",
+  group: "area",
   selected: null,
   page: 0,
 }
@@ -340,25 +340,22 @@ function renderChart(issues) {
     top: Math.min(...nodes.map((node) => node.y - node.r)),
     bottom: Math.max(...nodes.map((node) => node.y + node.r)),
   }
-  const scale =
-    state.group === "severity"
-      ? Math.min(140, 940 / (nodes.length * 2.2)) / nodes[0].r
-      : Math.min(930 / (bounds.right - bounds.left), (wide ? 390 : 550) / (bounds.bottom - bounds.top))
+  const scale = Math.min(930 / (bounds.right - bounds.left), (wide ? 390 : 550) / (bounds.bottom - bounds.top))
   const svg = (tag, attrs, text) => {
     const element = document.createElementNS("http://www.w3.org/2000/svg", tag)
     Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, value))
     if (text !== undefined) element.textContent = text
     return element
   }
-  nodes.forEach((node, index) => {
+  nodes.forEach((node) => {
     const r = node.r * scale
+    const miniature = state.group === "severity" && r < 24
     const textScale = Math.max(1, 0.9 / Math.min(chart.clientWidth / 1000, chart.clientHeight / (wide ? 440 : 610)))
     const g = svg("g", {
       class: `bubble ${node.severity}${state.selected && groupName(state.selected) === groupName(node) ? " chosen" : ""}`,
-      transform:
-        state.group === "severity"
-          ? `translate(${((index + 0.5) * 1000) / nodes.length},${wide ? 180 : 260})`
-          : `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
+      transform: miniature
+        ? `translate(750,${(wide ? 350 : 510) + nodes.filter((entry) => entry.r * scale < 24).indexOf(node) * 42})`
+        : `translate(${500 + (node.x - (bounds.right + bounds.left) / 2) * scale},${(wide ? 220 : 305) + (node.y - (bounds.bottom + bounds.top) / 2) * scale})`,
       tabindex: node.key === (nodes.some((entry) => entry.key === bubbleKey) ? bubbleKey : nodes[0].key) ? "0" : "-1",
       role: "button",
       "data-key": node.key,
@@ -371,7 +368,22 @@ function renderChart(issues) {
       svg("circle", { r: target, class: "bubble-ring" }),
       svg("circle", { r: target, class: "bubble-target" }),
     )
-    if (r > 24 || state.group === "severity") {
+    if (miniature) {
+      g.append(svg("line", { x1: 0, x2: 18 * textScale, stroke: "var(--text-muted)", "stroke-width": 1 }))
+      g.append(
+        svg(
+          "text",
+          {
+            class: "bubble-name",
+            x: 24 * textScale,
+            y: 5 * textScale,
+            "font-size": 16 * textScale,
+            style: "fill:var(--text);text-anchor:start",
+          },
+          `${severityNames[node.severity]} · ${fmt(node.count)}`,
+        ),
+      )
+    } else if (r > 24 || state.group === "severity") {
       g.append(
         svg(
           "text",
@@ -391,9 +403,9 @@ function renderChart(issues) {
             "text",
             {
               class: "bubble-name",
-              y: state.group === "severity" ? nodes[0].r * scale + 38 * textScale : 18 * textScale,
+              y: 18 * textScale,
               "font-size": (state.group === "severity" ? 19 : r > 110 ? 19 : 15) * textScale,
-              style: state.group === "severity" ? "fill:var(--text)" : "",
+              style: "",
             },
             label,
           ),
@@ -544,6 +556,7 @@ document.addEventListener("keydown", (event) => {
       render()
       focusBubble()
     }
+    $("#tooltip").hidden = true
   }
   if (event.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
     event.preventDefault()
