@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#3250df" />
+    <meta
+      name="description"
+      content="The OpenCode issue landscape. Explore every open issue, prioritize by severity, and follow fixes through pull requests."
+    />
+    <title>OpenCode app · Issue landscape</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/hierarchy.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#issues">Skip to issues</a>
+    <header class="topbar">
+      <a class="brand" href="/"><img src="/icon.svg" width="32" height="32" alt="" /><strong>OpenCode app</strong></a
+      ><span class="divider"></span><span class="repo">sohan-demo-org / <b>opencode</b></span
+      ><a class="source-link" href="https://github.com/sohan-demo-org/opencode" target="_blank" rel="noreferrer"
+        >Repository ↗</a
+      >
+    </header>
+    <main>
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">MAINTAINER WORKSPACE</p>
+          <h1>The issue landscape<span>.</span></h1>
+          <p class="subtitle">See the backlog. Find the priority. Follow the fix.</p>
+        </div>
+        <div class="sync">
+          <span id="sync-dot" class="dot"></span>
+          <div>
+            <strong id="sync-label">Connecting to GitHub</strong
+            ><small id="updated">Loading a complete snapshot…</small>
+          </div>
+          <button id="reload" class="icon-button" aria-label="Reload latest snapshot" title="Reload latest snapshot">
+            ↻
+          </button>
+        </div>
+      </div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section class="metrics" aria-label="Issue overview">
+        <button class="metric selected" data-quick="all">
+          <span>Tracked issues <span class="metric-icon">◎</span></span
+          ><strong id="total">—</strong><small>All open upstream + linked fixes</small>
+        </button>
+        <button class="metric" data-quick="open">
+          <span>Open <span class="metric-icon">○</span></span
+          ><strong id="open-count">—</strong><small>Awaiting a fix</small>
+        </button>
+        <button class="metric" data-quick="progress">
+          <span>In progress <span class="metric-icon">◷</span></span
+          ><strong id="progress-count">—</strong><small>Active work or an open fork PR</small>
+        </button>
+        <button class="metric" data-quick="fixed">
+          <span>Fixed in fork <span class="metric-icon">✓</span></span
+          ><strong id="fixed-count">—</strong><small>A linked pull request was merged</small>
+        </button>
+      </section>
+      <section class="landscape" aria-label="Interactive issue bubble chart">
+        <div class="map-card">
+          <div class="section-heading">
+            <div>
+              <h2>Backlog map</h2>
+              <p>Circle area = issue count · colour = severity</p>
+            </div>
+            <label class="group-label"
+              >Group by
+              <select id="group">
+                <option value="area">Product area</option>
+                <option value="severity">Severity</option>
+              </select></label
+            >
+          </div>
+          <div id="legend" class="legend" aria-label="Filter by severity"></div>
+          <div class="chart-wrap">
+            <svg
+              id="chart"
+              viewBox="0 0 1000 610"
+              aria-label="Issue groups. Select a circle to inspect its issues."
+            ></svg>
+            <div id="chart-empty" class="chart-empty" hidden>
+              No issues match these filters.<br /><button class="text-button reset">Clear filters</button>
+            </div>
+            <div id="tooltip" role="tooltip" hidden></div>
+          </div>
+          <div class="map-footer">
+            <span
+              ><span class="small-circle"></span><span class="small-circle larger"></span> Sized to compare, not ranked
+              by position</span
+            ><button class="text-button reset">Reset view ↗</button>
+          </div>
+        </div>
+        <aside class="detail-card">
+          <div class="detail-top">
+            <p class="eyebrow">SELECTED GROUP</p>
+            <button id="clear-selection" class="text-button" hidden>Clear ×</button>
+          </div>
+          <h2 id="selection-name">All issues</h2>
+          <p id="selection-copy" class="muted">Select a circle to explore a product area and its severity.</p>
+          <div class="selection-total"><strong id="selection-count">—</strong><span>tracked issues</span></div>
+          <div id="selection-stats" class="selection-stats"></div>
+          <button id="view-issues" class="primary">Explore issues <span>↗</span></button>
+          <div class="aside-section">
+            <div class="aside-heading">
+              <h3>Fixes in flight</h3>
+              <span id="flight-count">—</span>
+            </div>
+            <div id="active-fixes"><p class="muted">Loading active work…</p></div>
+          </div>
+          <div class="data-note">
+            <span>↳</span>
+            <p>
+              Issues live upstream.<br />Fixes happen in your fork.<br /><a href="#methodology"
+                >How status is calculated ↓</a
+              >
+            </p>
+          </div>
+        </aside>
+      </section>
+      <section id="issues" class="issues-section" aria-labelledby="issues-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">FROM LANDSCAPE TO ACTION</p>
+            <h2 id="issues-title">Issue explorer <span id="results-count"></span></h2>
+          </div>
+          <button id="export" class="secondary">Export CSV ↓</button>
+        </div>
+        <div class="filters">
+          <label class="search"
+            ><span>⌕</span
+            ><input
+              id="search"
+              type="search"
+              placeholder="Search title or issue number…"
+              aria-label="Search issues"
+            /><kbd>/</kbd></label
+          ><select id="area-filter" aria-label="Filter by product area">
+            <option value="all">All areas</option></select
+          ><select id="status-filter" aria-label="Filter by status">
+            <option value="all">All statuses</option>
+            <option value="open">Open</option>
+            <option value="progress">In progress</option>
+            <option value="fixed">Fixed in fork</option></select
+          ><label class="pr-filter"><input id="pr-only" type="checkbox" /> With fork PRs</label>
+        </div>
+        <div id="filter-summary" class="filter-summary" hidden></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Issue</th>
+                <th>Product area</th>
+                <th>Severity</th>
+                <th>Status</th>
+                <th>Fork pull requests</th>
+              </tr>
+            </thead>
+            <tbody id="issue-rows"></tbody>
+          </table>
+          <div id="table-empty" class="empty" hidden>
+            <h3>No issues found</h3>
+            <p>Try a different search or clear your filters.</p>
+            <button class="secondary reset">Clear filters</button>
+          </div>
+        </div>
+        <div class="pagination">
+          <span id="page-label">Loading issues…</span>
+          <div>
+            <button id="previous" class="secondary" disabled>← Previous</button
+            ><button id="next" class="secondary" disabled>Next →</button>
+          </div>
+        </div>
+      </section>
+      <footer id="methodology">
+        <div>
+          <strong>One view. Every open issue.</strong>
+          <p id="coverage">Fetching upstream coverage…</p>
+        </div>
+        <details>
+          <summary>Data & status definitions</summary>
+          <p>
+            Open = no active work or merged fork fix. In progress = an open fork PR or a maintainer-declared active
+            issue. Fixed = a merged fork PR, even if the upstream issue remains open. Closed, unmerged PRs are not
+            fixes. Only explicit anomalyco/opencode issue references in fork PR titles and descriptions are linked. No
+            severity label means Untriaged; severity is never guessed. Issues with multiple areas use the first area
+            alphabetically to avoid double-counting. Data refreshes every 5 minutes; the browser checks for the latest
+            complete snapshot every minute.
+          </p>
+        </details>
+      </footer>
+    </main>
+  </body>
+</html>
