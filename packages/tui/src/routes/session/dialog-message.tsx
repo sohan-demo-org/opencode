@@ -41,7 +41,13 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
             // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
             void (async () => {
               const restored = value?.type === "user" ? await restorePrompt(value) : undefined
-              await client.api.session.revert.stage({ sessionID, messageID })
+              const revert = await client.api.session.revert.stage({ sessionID, messageID })
+              if (revert.skippedFiles?.length)
+                toast.show({
+                  title: "Revert left files untouched",
+                  message: revert.skippedFiles.join(", "),
+                  variant: "warning",
+                })
               if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
             })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
             dialog.clear()

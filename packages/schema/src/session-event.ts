@@ -381,6 +381,7 @@ export namespace Step {
       tokens: TokenUsage.Info,
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
+      ownedFiles: Schema.Array(RelativePath).pipe(optional),
     },
   })
   export type Ended = typeof Ended.Type
@@ -399,6 +400,7 @@ export namespace Step {
       tokens: TokenUsage.Info.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
+      ownedFiles: Schema.Array(RelativePath).pipe(optional),
     },
   })
   export type Failed = typeof Failed.Type

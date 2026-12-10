@@ -430,6 +430,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     readonly tokens?: TokenUsage.Info
     readonly snapshot?: Snapshot.ID
     readonly files?: readonly RelativePath[]
+    readonly ownedFiles?: readonly RelativePath[]
   }) {
     if (stepFailure === undefined) return
     const assistantMessageID = yield* startAssistant()

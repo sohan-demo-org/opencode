@@ -53,6 +53,7 @@ const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step
       ...draft.snapshot,
       end: event.data.snapshot,
       files: event.data.files ? Array.from(event.data.files) : undefined,
+      ownedFiles: event.data.ownedFiles ? Array.from(event.data.ownedFiles) : undefined,
     }
 }
 

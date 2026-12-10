@@ -13,6 +13,14 @@ import { AbsolutePath } from "./schema.js"
 
 export type Target = Pick<FileAccess.Target, "absolute" | "resource" | "environment">
 
+export const Writes = Context.Reference<Set<AbsolutePath> | undefined>("@opencode/FileMutation/Writes", {
+  defaultValue: () => undefined,
+})
+
+export const recordWrite = Effect.fnUntraced(function* (target: Target) {
+  if (target.environment.local) (yield* Writes)?.add(target.absolute)
+})
+
 export interface WriteInput {
   readonly target: Target
   readonly content: string | Uint8Array
@@ -149,6 +157,7 @@ const layer = Layer.effect(
             input.target.absolute,
             typeof input.content === "string" ? new TextEncoder().encode(input.content) : input.content,
           )
+          yield* recordWrite(input.target)
           return writeResult(input.target, existed)
         }),
       )
@@ -172,6 +181,7 @@ const layer = Layer.effect(
             input.target.absolute,
             new TextEncoder().encode(Bom.join(next.text, bom)),
           )
+          yield* recordWrite(input.target)
           return { ...writeResult(input.target, current !== undefined), bom }
         }),
       ),

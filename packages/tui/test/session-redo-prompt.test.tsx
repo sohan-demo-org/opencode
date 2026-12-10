@@ -80,7 +80,7 @@ async function redo(input: { beforeRedo?: string; afterRedo?: string }) {
       }
       if (key === STAGE) {
         calls.push(key)
-        return json({ data: session })
+        return json({ data: { messageID: ask.id, skippedFiles: ["external.txt"] } })
       }
       if (key === `POST /api/session/${session.id}/agent`) return new Response(null, { status: 204 })
       if (key === `POST /api/session/${session.id}/model`) return new Response(null, { status: 204 })
@@ -93,6 +93,7 @@ async function redo(input: { beforeRedo?: string; afterRedo?: string }) {
   await app.mockInput.typeText("/undo")
   app.mockInput.pressEnter()
   await app.waitForFrame(() => app.renderer.currentFocusedEditor?.plainText === "alpha")
+  await app.waitForFrame((frame) => frame.includes("Revert left files untouched") && frame.includes("external.txt"))
   app.events.emit({
     id: "evt_staged",
     created: 0,

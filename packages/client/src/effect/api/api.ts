@@ -1056,6 +1056,7 @@ export type ExperimentalSessionLogOutput =
             }
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
+            readonly ownedFiles?: ReadonlyArray<RelativePath> | undefined
           }
         }
       | {
@@ -1091,6 +1092,7 @@ export type ExperimentalSessionLogOutput =
               | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
+            readonly ownedFiles?: ReadonlyArray<RelativePath> | undefined
           }
         }
       | {
