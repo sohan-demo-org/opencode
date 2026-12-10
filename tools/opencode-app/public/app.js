@@ -398,8 +398,12 @@ function renderChart(issues) {
           "text",
           {
             class: "bubble-count",
-            y: -8 * textScale,
-            "font-size": (r > 110 ? 48 : r > 56 ? 30 : 19) * textScale,
+            y: r > 42 ? -8 * textScale : Math.min(5 * textScale, r * 0.25),
+            "font-size": Math.min(
+              (r > 110 ? 48 : r > 56 ? 30 : 19) * textScale,
+              r * (r > 42 ? 0.65 : 0.85),
+              (r * 1.4) / (fmt(node.count).length * 0.6),
+            ),
             style: r < 24 ? "fill:var(--text)" : "",
           },
           fmt(node.count),
