@@ -12,7 +12,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import { Effect, Queue } from "effect"
+import { Effect, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -32,6 +32,8 @@ import { makeMediaGet } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
+
+const MAX_TERMINAL_DIMENSION = 65535
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
@@ -120,6 +122,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.create",
         Effect.fnUntraced(function* (ctx) {
+          if (
+            ctx.payload.size &&
+            (ctx.payload.size.cols > MAX_TERMINAL_DIMENSION || ctx.payload.size.rows > MAX_TERMINAL_DIMENSION)
+          )
+            return yield* new InvalidRequestError({
+              message: `Terminal size cols and rows must be at most ${MAX_TERMINAL_DIMENSION}`,
+              kind: "invalid_size",
+              field: "size",
+            })
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
@@ -211,14 +222,18 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
             return HttpServerResponse.empty({ status: 401 })
 
-          const cursor = Number(singleSearchParam(params, "cursor") ?? "0")
+          const rawCursor = params.cursor
+          if (rawCursor !== undefined && (typeof rawCursor !== "string" || !/^\d+$/.test(rawCursor)))
+            return HttpServerResponse.empty({ status: 400 })
+          const cursor = rawCursor === undefined ? 0 : Number(rawCursor)
+          if (!Number.isSafeInteger(cursor)) return HttpServerResponse.empty({ status: 400 })
           const role = singleSearchParam(params, "role") === "observer" ? "observer" : "controller"
           const framedInput = singleSearchParam(params, "input_protocol") === "1"
           const attachmentID = singleSearchParam(params, "attachment_id") ?? crypto.randomUUID()
           const takeover = singleSearchParam(params, "takeover") === "true"
-          if (!Number.isSafeInteger(cursor) || cursor < 0) return HttpServerResponse.empty({ status: 400 })
 
-          const socket = yield* Effect.orDie(ctx.request.upgrade)
+          const socket = yield* Effect.option(ctx.request.upgrade)
+          if (Option.isNone(socket)) return HttpServerResponse.empty({ status: 400 })
           const outbox = yield* Queue.unbounded<Outbound>()
           let attachment: PersistentPty.Attachment | undefined
           // Bun's native ws upgrade must start before asynchronous daemon I/O.
@@ -278,7 +293,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           })
 
           yield* runPtySocket({
-            socket,
+            socket: socket.value,
             outbox,
             onOpen,
             onMessage: (message) => {

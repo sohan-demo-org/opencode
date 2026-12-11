@@ -3,7 +3,7 @@ import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
-import { Effect, Queue } from "effect"
+import { Effect, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -137,13 +137,12 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             )
             if (!exists) return HttpServerResponse.empty({ status: 404 })
             const parsedCursor = singleSearchParam(params, "cursor")
-            const cursorNumber = parsedCursor === undefined ? undefined : Number(parsedCursor)
-            const cursor =
-              cursorNumber !== undefined && Number.isSafeInteger(cursorNumber) && cursorNumber >= -1
-                ? cursorNumber
-                : undefined
+            const cursorNumber =
+              parsedCursor !== undefined && /^(?:-1|\d+)$/.test(parsedCursor) ? Number(parsedCursor) : undefined
+            const cursor = cursorNumber !== undefined && Number.isSafeInteger(cursorNumber) ? cursorNumber : undefined
 
-            const socket = yield* Effect.orDie(ctx.request.upgrade)
+            const socket = yield* Effect.option(ctx.request.upgrade)
+            if (Option.isNone(socket)) return HttpServerResponse.empty({ status: 400 })
             // TODO: Integrate graceful-shutdown socket tracking before clients migrate to this route.
             const outbox = yield* Queue.unbounded<Outbound>()
             yield* holdLocation(outbox)
@@ -172,7 +171,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             }
 
             yield* runPtySocket({
-              socket,
+              socket: socket.value,
               outbox,
               onMessage: (message) =>
                 Effect.sync(() => {
