@@ -49,6 +49,17 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
             message: "Decision question names must be unique",
             field: "questions",
           })
+        // A choice question repeating a value can never match the model's answers, so it would fail after a paid call.
+        const repeated = request.payload.questions.find(
+          (question) =>
+            question.type === "choice" &&
+            new Set(question.choices.map((choice) => choice.value)).size !== question.choices.length,
+        )
+        if (repeated)
+          return yield* new InvalidRequestError({
+            message: `Choice values must be unique in decision question ${repeated.name}`,
+            field: "questions",
+          })
         const generate = yield* Generate.Service
         return { data: yield* generate.decisions(request.payload).pipe(Effect.mapError(generateError)) }
       },
