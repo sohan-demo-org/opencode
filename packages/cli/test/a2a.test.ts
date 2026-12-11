@@ -166,7 +166,13 @@ test("concurrent A2A contexts settle their own MCP input forms", async () => {
   )
 })
 
-test.each(["streaming", "polling"])("keeps context across remote task states (%s)", async (mode) => {
+test.each([
+  ["streaming", "echo"],
+  ["polling", "echo"],
+  ["streaming", "artifact"],
+  ["polling", "artifact"],
+  ["streaming", "message"],
+])("keeps context across remote task states (%s, %s)", async (mode, question) => {
   await using directory = await tmpdir()
   const streaming = mode === "streaming"
   const sent: { contextId?: string; taskId?: string }[] = []
@@ -175,6 +181,13 @@ test.each(["streaming", "polling"])("keeps context across remote task states (%s
     state: "TASK_STATE_INPUT_REQUIRED",
     message: { role: "ROLE_AGENT", messageId: "question", parts: [{ text: "What should I do?" }] },
   }
+  const nextQuestion = "Which file should I use?"
+  const artifact = { artifactId: "next-question", parts: [{ text: nextQuestion }] }
+  const nextStatus = {
+    ...inputRequired,
+    message: { ...inputRequired.message, messageId: "next-question", parts: [{ text: nextQuestion }] },
+  }
+  const echoedInput = { ...inputRequired, timestamp: "2026-01-01T00:00:00Z" }
   const working = { state: "TASK_STATE_WORKING" }
   const completed = {
     state: "TASK_STATE_COMPLETED",
@@ -210,10 +223,14 @@ test.each(["streaming", "polling"])("keeps context across remote task states (%s
       const task = {
         id: sent.length > 2 ? `remote-task-${sent.length - 1}` : "remote-task",
         contextId: "remote-context",
-        status: sent.length <= 2 ? inputRequired : completed,
+        status: sent.length === 1 ? inputRequired : sent.length === 2 ? echoedInput : completed,
       }
       if (lookup) {
-        const next = !streaming && sent.length === 2 ? [inputRequired, working][followupPolls++] : undefined
+        if (sent.length === 2 && question === "artifact")
+          return Response.json(
+            envelope(followupPolls++ === 0 ? { ...task, artifacts: [artifact] } : { ...task, status: completed }),
+          )
+        const next = !streaming && sent.length === 2 ? [echoedInput, working][followupPolls++] : undefined
         const status = sent.length === 2 ? (next ?? completed) : task.status
         return Response.json(envelope({ ...task, status }))
       }
@@ -221,9 +238,11 @@ test.each(["streaming", "polling"])("keeps context across remote task states (%s
       const events = [{ task }]
       const updates =
         sent.length === 2
-          ? [working, completed].map((status) => ({
-              statusUpdate: { taskId: task.id, contextId: task.contextId, status },
-            }))
+          ? question === "artifact"
+            ? [{ artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact } }]
+            : (question === "message" ? [nextStatus] : [working, completed]).map((status) => ({
+                statusUpdate: { taskId: task.id, contextId: task.contextId, status },
+              }))
           : []
       return new Response(
         [...events, ...updates].map((event) => `data: ${JSON.stringify(envelope(event))}\n\n`).join(""),
@@ -253,6 +272,12 @@ test.each(["streaming", "polling"])("keeps context across remote task states (%s
   const contextId = await send()
   await send(contextId)
   expect(JSON.stringify(received[0])).toContain("What should I do?")
+  if (question !== "echo") {
+    expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
+    expect(JSON.stringify(received[1])).toContain("TASK_STATE_INPUT_REQUIRED")
+    expect(JSON.stringify(received[1])).toContain(nextQuestion)
+    return
+  }
   expect(JSON.stringify(received[1])).toContain("I used your answer.")
   expect(JSON.stringify(received[1])).not.toContain("What should I do?")
   await send(contextId)

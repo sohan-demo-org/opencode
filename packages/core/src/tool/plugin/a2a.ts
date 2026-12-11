@@ -176,10 +176,20 @@ async function delegate(
     tenant: "",
   }
   let latest: Task | undefined
-  let answeredStatus = state === TaskState.TASK_STATE_INPUT_REQUIRED ? task?.status : undefined
+  let answered = state === TaskState.TASK_STATE_INPUT_REQUIRED ? task : undefined
   const shouldWait = (snapshot: Task) => {
-    if (answeredStatus && snapshot.id === taskId && isDeepStrictEqual(snapshot.status, answeredStatus)) return true
-    answeredStatus = undefined
+    const previousInput = answered
+    if (
+      previousInput &&
+      snapshot.id === previousInput.id &&
+      snapshot.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED &&
+      isDeepStrictEqual(snapshot.status.message, previousInput.status?.message) &&
+      snapshot.artifacts.every((artifact) =>
+        previousInput.artifacts.some((previous) => isDeepStrictEqual(artifact, previous)),
+      )
+    )
+      return true
+    answered = undefined
     return isRunning(snapshot)
   }
   try {
