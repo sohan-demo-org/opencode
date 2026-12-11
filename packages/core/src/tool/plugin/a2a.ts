@@ -17,13 +17,14 @@ import {
 } from "@a2a-js/sdk/client"
 import { TaskNotFoundError } from "@a2a-js/sdk/errors"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { Hash } from "@opencode/util/hash"
 import { Effect, Schema } from "effect"
 import { setTimeout } from "node:timers/promises"
-import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { canonicalJson } from "../../util/canonical-json.js"
 import { toolFailure } from "../runtime.js"
 
 const name = "a2a_delegate"
@@ -32,7 +33,7 @@ const Continuation = Schema.Struct({
   url: Schema.String,
   contextId: Schema.String,
   taskId: Schema.String,
-  inputIdentity: Schema.optional(Schema.String),
+  inputIdentities: Schema.optional(Schema.Array(Schema.String)),
 })
 const decodeContinuation = Schema.decodeUnknownOption(Continuation)
 
@@ -99,7 +100,7 @@ export const Plugin = {
                   const saved = decodeContinuation(part.state.metadata?.a2a)
                   return saved._tag === "Some" && saved.value.url === url ? [saved.value] : []
                 })[0]
-              const { output, inputIdentity } = yield* Effect.tryPromise((signal) =>
+              const { output, inputIdentities } = yield* Effect.tryPromise((signal) =>
                 delegate(url, input.message, previous, input.timeoutMs ?? maxWaitMs, signal),
               )
               return {
@@ -109,7 +110,7 @@ export const Plugin = {
                     url,
                     contextId: output.contextId,
                     taskId: output.taskId,
-                    ...(inputIdentity === undefined ? {} : { inputIdentity }),
+                    ...(inputIdentities === undefined ? {} : { inputIdentities }),
                   },
                 },
               }
@@ -187,25 +188,16 @@ async function delegate(
     tenant: "",
   }
   let latest: Task | undefined
-  let answered = state === TaskState.TASK_STATE_INPUT_REQUIRED ? previous?.inputIdentity : undefined
-  const shouldWait = (snapshot: Task) => {
-    if (
-      answered &&
-      snapshot.id === task?.id &&
-      snapshot.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED &&
-      inputIdentity(snapshot.status) === answered &&
-      snapshot.artifacts.every((artifact) => task.artifacts.some((previous) => isDeepStrictEqual(artifact, previous)))
-    )
-      return true
-    answered = undefined
-    return isRunning(snapshot)
-  }
+  const answered = previous?.inputIdentities
+  const shouldWait = (snapshot: Task) =>
+    isRunning(snapshot) ||
+    (answered && snapshot.id === taskId && inputIdentities(snapshot)?.every((identity) => answered.includes(identity)))
   try {
     if (card.capabilities?.streaming) {
       for await (const { payload } of client.sendMessageStream(request, options)) {
         if (!payload) continue
         if (payload.$case === "message")
-          return { output: messageOutput(payload.value, previous?.contextId), inputIdentity: undefined }
+          return { output: messageOutput(payload.value, previous?.contextId), inputIdentities: undefined }
         if (payload.$case === "task") latest = payload.value
         if (latest && payload.$case === "statusUpdate") latest = { ...latest, status: payload.value.status }
         if (latest && payload.$case === "artifactUpdate" && payload.value.artifact) {
@@ -225,7 +217,8 @@ async function delegate(
       if (!latest) throw new Error("The A2A stream returned no task or message")
     } else {
       const result = await client.sendMessage(request, options)
-      if ("messageId" in result) return { output: messageOutput(result, previous?.contextId), inputIdentity: undefined }
+      if ("messageId" in result)
+        return { output: messageOutput(result, previous?.contextId), inputIdentities: undefined }
       latest = result
     }
     while (shouldWait(latest)) {
@@ -238,9 +231,20 @@ async function delegate(
   return taskOutput(latest)
 }
 
-function inputIdentity(status: Task["status"]) {
-  if (status?.message?.messageId) return `message:${status.message.messageId}`
-  if (status?.timestamp) return `timestamp:${status.timestamp}`
+function inputIdentities(task: Task) {
+  const status = task.status
+  if (status?.state !== TaskState.TASK_STATE_INPUT_REQUIRED) return
+  const identities = task.artifacts.map((artifact) => {
+    const content = artifact.parts.map(({ content }) =>
+      content
+        ? [content.$case, content.$case === "raw" ? content.value.toString("base64") : (content.value ?? null)]
+        : null,
+    )
+    return `artifact:${Hash.sha256(canonicalJson([artifact.artifactId, content]))}`
+  })
+  if (status.message?.messageId) identities.push(`message:${status.message.messageId}`)
+  else if (status.timestamp) identities.push(`timestamp:${status.timestamp}`)
+  return identities.length ? identities : undefined
 }
 
 function isRunning(task: Task) {
@@ -271,7 +275,6 @@ function taskOutput(result: Task) {
         ...(result.status?.message?.parts ?? []),
       ]),
     },
-    inputIdentity:
-      result.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED ? inputIdentity(result.status) : undefined,
+    inputIdentities: inputIdentities(result),
   }
 }

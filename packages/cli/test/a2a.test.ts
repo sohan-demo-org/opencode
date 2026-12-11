@@ -231,6 +231,8 @@ test("concurrent A2A contexts settle their own MCP input forms", async () => {
 test.each([
   ["streaming", "echo"],
   ["polling", "echo"],
+  ["streaming", "artifact-echo"],
+  ["polling", "artifact-echo"],
   ["streaming", "artifact"],
   ["polling", "artifact"],
   ["streaming", "message"],
@@ -242,14 +244,17 @@ test.each([
   const sent: { contextId?: string; taskId?: string }[] = []
   const received: unknown[] = []
   const repeatedTimestamp = question === "repeated-timestamp"
+  const artifactOnly = question === "artifact-echo"
   const inputRequired = {
     state: "TASK_STATE_INPUT_REQUIRED",
-    timestamp: "2026-01-01T00:00:00Z",
-    message: {
-      role: "ROLE_AGENT",
-      messageId: repeatedTimestamp ? undefined : "question",
-      parts: [{ text: "What should I do?" }],
-    },
+    timestamp: artifactOnly ? undefined : "2026-01-01T00:00:00Z",
+    message: artifactOnly
+      ? undefined
+      : {
+          role: "ROLE_AGENT",
+          messageId: repeatedTimestamp ? undefined : "question",
+          parts: [{ text: "What should I do?" }],
+        },
   }
   const nextQuestion = question.startsWith("repeated") ? "What should I do?" : "Which file should I use?"
   const artifact = { artifactId: "next-question", parts: [{ text: nextQuestion }] }
@@ -262,12 +267,14 @@ test.each([
       parts: [{ text: nextQuestion }],
     },
   }
-  const echoedInput = repeatedTimestamp ? inputRequired : { ...inputRequired, timestamp: nextStatus.timestamp }
+  const echoedInput =
+    repeatedTimestamp || artifactOnly ? inputRequired : { ...inputRequired, timestamp: nextStatus.timestamp }
   const working = { state: "TASK_STATE_WORKING" }
   const completed = {
     state: "TASK_STATE_COMPLETED",
     message: { role: "ROLE_AGENT", messageId: "result", parts: [{ text: "I used your answer." }] },
   }
+  const progress = artifactOnly ? [working, echoedInput, completed] : [working, completed]
   let followupPolls = 0
   using remote = Bun.serve({
     port: 0,
@@ -299,6 +306,9 @@ test.each([
         id: sent.length > 2 ? `remote-task-${sent.length - 1}` : "remote-task",
         contextId: "remote-context",
         status: sent.length === 1 ? inputRequired : sent.length === 2 ? echoedInput : completed,
+        ...(artifactOnly && sent.length <= 2
+          ? { artifacts: [{ artifactId: "original-question", parts: [{ text: "What should I do?" }] }] }
+          : {}),
       }
       if (lookup) {
         if (sent.length === 2 && question === "artifact")
@@ -307,7 +317,7 @@ test.each([
           )
         if (sent.length === 2 && repeatedTimestamp)
           return Response.json(envelope({ ...task, status: followupPolls++ === 0 ? nextStatus : completed }))
-        const next = !streaming && sent.length === 2 ? [echoedInput, working][followupPolls++] : undefined
+        const next = !streaming && sent.length === 2 ? [echoedInput, ...progress][followupPolls++] : undefined
         const status = sent.length === 2 ? (next ?? completed) : task.status
         return Response.json(envelope({ ...task, status }))
       }
@@ -317,11 +327,9 @@ test.each([
         sent.length === 2
           ? question === "artifact"
             ? [{ artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact } }]
-            : (question === "message" || question === "repeated-message" ? [nextStatus] : [working, completed]).map(
-                (status) => ({
-                  statusUpdate: { taskId: task.id, contextId: task.contextId, status },
-                }),
-              )
+            : (question === "message" || question === "repeated-message" ? [nextStatus] : progress).map((status) => ({
+                statusUpdate: { taskId: task.id, contextId: task.contextId, status },
+              }))
           : []
       return new Response(
         [...events, ...updates].map((event) => `data: ${JSON.stringify(envelope(event))}\n\n`).join(""),
@@ -351,6 +359,11 @@ test.each([
   const contextId = await send()
   await send(contextId)
   expect(JSON.stringify(received[0])).toContain("What should I do?")
+  if (artifactOnly) {
+    expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
+    expect(JSON.stringify(received[1])).toContain("I used your answer.")
+    return
+  }
   if (question !== "echo") {
     expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
     expect(JSON.stringify(received[1])).toContain("TASK_STATE_INPUT_REQUIRED")
