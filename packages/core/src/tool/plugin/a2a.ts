@@ -1,6 +1,14 @@
 export * as A2ATool from "./a2a.js"
 
-import { A2A_PROTOCOL_VERSION, Role, TaskState, type Part } from "@a2a-js/sdk"
+import {
+  A2A_PROTOCOL_VERSION,
+  Role,
+  TaskState,
+  type Message,
+  type Part,
+  type SendMessageRequest,
+  type Task,
+} from "@a2a-js/sdk"
 import {
   ClientFactory,
   DefaultAgentCardResolver,
@@ -10,6 +18,7 @@ import {
 import { TaskNotFoundError } from "@a2a-js/sdk/errors"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
+import { setTimeout } from "node:timers/promises"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
@@ -17,6 +26,7 @@ import { Session } from "../../session.js"
 import { toolFailure } from "../runtime.js"
 
 const name = "a2a_delegate"
+const maxWaitMs = 120_000
 const Continuation = Schema.Struct({
   url: Schema.String,
   contextId: Schema.String,
@@ -55,6 +65,11 @@ export const Plugin = {
                 .join("; "),
             }),
             message: Schema.NonEmptyString.annotate({ description: "Task or follow-up to send to the remote agent" }),
+            timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxWaitMs }))).annotate(
+              {
+                description: "Maximum wait in milliseconds; defaults to 120000",
+              },
+            ),
           }),
           output: Output,
           execute: (input, context) =>
@@ -82,7 +97,9 @@ export const Plugin = {
                   const saved = decodeContinuation(part.state.metadata?.a2a)
                   return saved._tag === "Some" && saved.value.url === url ? [saved.value] : []
                 })[0]
-              const output = yield* Effect.tryPromise((signal) => delegate(url, input.message, previous, signal))
+              const output = yield* Effect.tryPromise((signal) =>
+                delegate(url, input.message, previous, input.timeoutMs ?? maxWaitMs, signal),
+              )
               return { output, metadata: { a2a: { url, contextId: output.contextId, taskId: output.taskId } } }
             }).pipe(Effect.mapError(toolFailure("A2A delegation failed"))),
         }),
@@ -95,10 +112,12 @@ async function delegate(
   url: string,
   text: string,
   previous: typeof Continuation.Type | undefined,
+  timeoutMs: number,
   signal: AbortSignal,
 ) {
   const origin = new URL(url).origin
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const deadline = AbortSignal.any([signal, timeout])
   const fetchImpl = Object.assign(
     (resource: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const target = new URL(typeof resource === "string" || resource instanceof URL ? resource : resource.url)
@@ -112,6 +131,7 @@ async function delegate(
   const factory = new ClientFactory({
     cardResolver: resolver,
     transports: [new JsonRpcTransportFactory({ fetchImpl }), new RestTransportFactory({ fetchImpl })],
+    clientConfig: { polling: true },
   })
   const card = await resolver.resolve(url, new URL(url).pathname === "/" ? undefined : "")
   const client = await factory.createFromAgentCard({
@@ -119,13 +139,13 @@ async function delegate(
     supportedInterfaces: card.supportedInterfaces.filter((item) => item.protocolVersion === A2A_PROTOCOL_VERSION),
   })
   // Terminal tasks are immutable. Retain the context, but only attach follow-ups to a live task.
+  const options = { signal: deadline }
+  const getTask = (id: string) => client.getTask({ id, historyLength: 0, tenant: "" }, options)
   const task = previous?.taskId
-    ? await client
-        .getTask({ id: previous.taskId, historyLength: 0, tenant: "" }, { signal: deadline })
-        .catch((error) => {
-          if (!(error instanceof TaskNotFoundError)) throw error
-          return undefined
-        })
+    ? await getTask(previous.taskId).catch((error) => {
+        if (!(error instanceof TaskNotFoundError)) throw error
+        return undefined
+      })
     : undefined
   const state = task?.status?.state
   const taskId =
@@ -135,40 +155,81 @@ async function delegate(
     state === TaskState.TASK_STATE_SUBMITTED
       ? task?.id
       : undefined
-  const result = await client.sendMessage(
-    {
-      message: {
-        role: Role.ROLE_USER,
-        messageId: crypto.randomUUID(),
-        contextId: previous?.contextId ?? "",
-        taskId: taskId ?? "",
-        parts: [
-          { content: { $case: "text", value: text }, mediaType: "text/plain", filename: "", metadata: undefined },
-        ],
-        extensions: [],
-        referenceTaskIds: [],
-        metadata: undefined,
-      },
-      configuration: {
-        acceptedOutputModes: ["text/plain"],
-        taskPushNotificationConfig: undefined,
-        returnImmediately: false,
-      },
+  const request: SendMessageRequest = {
+    message: {
+      role: Role.ROLE_USER,
+      messageId: crypto.randomUUID(),
+      contextId: previous?.contextId ?? "",
+      taskId: taskId ?? "",
+      parts: [{ content: { $case: "text", value: text }, mediaType: "text/plain", filename: "", metadata: undefined }],
+      extensions: [],
+      referenceTaskIds: [],
       metadata: undefined,
-      tenant: "",
     },
-    { signal: deadline },
-  )
-  const outputText = (parts: Part[]) =>
-    parts.flatMap((part) => (part.content?.$case === "text" ? [part.content.value] : [])).join("\n")
-  if ("messageId" in result) {
-    return {
-      contextId: result.contextId || previous?.contextId || "",
-      taskId: result.taskId || "",
-      state: "message",
-      text: outputText(result.parts),
-    }
+    configuration: {
+      acceptedOutputModes: ["text/plain"],
+      taskPushNotificationConfig: undefined,
+      returnImmediately: !card.capabilities?.streaming,
+    },
+    metadata: undefined,
+    tenant: "",
   }
+  let latest: Task | undefined
+  try {
+    if (card.capabilities?.streaming) {
+      for await (const { payload } of client.sendMessageStream(request, options)) {
+        if (!payload) continue
+        if (payload.$case === "message") return messageOutput(payload.value, previous?.contextId)
+        if (payload.$case === "task") latest = payload.value
+        if (latest && payload.$case === "statusUpdate") latest = { ...latest, status: payload.value.status }
+        if (latest && payload.$case === "artifactUpdate" && payload.value.artifact) {
+          const artifact = payload.value.artifact
+          const existing = latest.artifacts.find((item) => item.artifactId === artifact.artifactId)
+          const merged =
+            payload.value.append && existing ? { ...artifact, parts: [...existing.parts, ...artifact.parts] } : artifact
+          latest = {
+            ...latest,
+            artifacts: existing
+              ? latest.artifacts.map((item) => (item === existing ? merged : item))
+              : [...latest.artifacts, merged],
+          }
+        }
+        if (latest && !isRunning(latest)) return taskOutput(latest)
+      }
+      if (!latest) throw new Error("The A2A stream returned no task or message")
+    } else {
+      const result = await client.sendMessage(request, options)
+      if ("messageId" in result) return messageOutput(result, previous?.contextId)
+      latest = result
+    }
+    while (isRunning(latest)) {
+      await setTimeout(500, undefined, options)
+      latest = await getTask(latest.id)
+    }
+  } catch (error) {
+    if (!latest || !timeout.aborted || signal.aborted) throw error
+  }
+  return taskOutput(latest)
+}
+
+function isRunning(task: Task) {
+  return task.status?.state === TaskState.TASK_STATE_SUBMITTED || task.status?.state === TaskState.TASK_STATE_WORKING
+}
+
+function outputText(parts: Part[]) {
+  return parts.flatMap((part) => (part.content?.$case === "text" ? [part.content.value] : [])).join("\n")
+}
+
+function messageOutput(message: Message, contextId?: string) {
+  return {
+    contextId: message.contextId || contextId || "",
+    taskId: message.taskId || "",
+    state: "message",
+    text: outputText(message.parts),
+  }
+}
+
+function taskOutput(result: Task) {
   return {
     contextId: result.contextId,
     taskId: result.id,

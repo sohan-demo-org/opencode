@@ -226,6 +226,91 @@ test("delegates from the model tool and keeps context after a task completes or 
   expect(sent[3].taskId).toBeFalsy()
 })
 
+test.each([true, false])("keeps a timed-out remote task for follow-ups (streaming: %s)", async (streaming) => {
+  await using directory = await tmpdir()
+  const sent: { contextId?: string; taskId?: string }[] = []
+  const received: unknown[] = []
+  const working = { id: "slow-task", contextId: "slow-context", status: { state: "TASK_STATE_WORKING" } }
+  const completed = {
+    ...working,
+    status: { state: "TASK_STATE_COMPLETED" },
+    artifacts: [{ artifactId: "result", parts: [{ text: "Remote result" }] }],
+  }
+  let lookups = 0
+  using remote = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request, server) {
+      if (request.method === "GET") {
+        return Response.json({
+          name: "Slow agent",
+          version: "1.0.0",
+          supportedInterfaces: [{ url: server.url.href, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+          capabilities: { streaming },
+          defaultInputModes: ["text/plain"],
+          defaultOutputModes: ["text/plain"],
+          skills: [],
+        })
+      }
+      const body = (await request.json()) as {
+        id: string
+        method: string
+        params: { message: (typeof sent)[number]; configuration?: { returnImmediately: boolean } }
+      }
+      const envelope = (result: object) => ({ jsonrpc: "2.0", id: body.id, result })
+      if (body.method === "GetTask") {
+        lookups++
+        return Response.json(envelope(working))
+      }
+      sent.push(body.params.message)
+      if (!streaming) {
+        expect(body.method).toBe("SendMessage")
+        expect(body.params.configuration?.returnImmediately).toBe(true)
+        return Response.json(envelope({ task: sent.length === 1 ? working : completed }))
+      }
+      expect(body.method).toBe("SendStreamingMessage")
+      const first = sent.length === 1
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const emit = (event: object) =>
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(envelope(event))}\n\n`))
+            emit({ task: working })
+            if (first) return
+            emit({
+              artifactUpdate: { taskId: working.id, contextId: working.contextId, artifact: completed.artifacts[0] },
+            })
+            emit({ statusUpdate: { taskId: working.id, contextId: working.contextId, status: completed.status } })
+            controller.close()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  })
+  using provider = startProvider((messages) => {
+    if (messages.at(-1)?.role === "tool") {
+      received.push(messages.at(-1)?.content)
+      return completion("Delegated")
+    }
+    return completion({ name: "a2a_delegate", arguments: { agent: "remote", message: "Work", timeoutMs: 1_100 } })
+  })
+  await using agent = await startAgent(directory.path, provider, { remote: remote.url.href })
+  const send = async (contextId?: string) => {
+    const response = await rpc(agent.url, "SendMessage", { message: message("Delegate", { contextId }) })
+    const { result } = await response.json()
+    expect(result.task.status.state).toBe("TASK_STATE_COMPLETED")
+    return result.task.contextId as string
+  }
+  const context = await send()
+  expect(lookups > 0).toBe(!streaming)
+  await send(context)
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toMatchObject({ contextId: working.contextId, taskId: working.id })
+  expect(JSON.stringify(received[0])).toContain("TASK_STATE_WORKING")
+  expect(JSON.stringify(received[1])).toContain("Remote result")
+})
+
 test("the disabled A2A command exits without starting a listener", async () => {
   await using directory = await tmpdir()
   using provider = startProvider()
