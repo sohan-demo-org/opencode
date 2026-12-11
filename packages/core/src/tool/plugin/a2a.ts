@@ -7,6 +7,7 @@ import {
   JsonRpcTransportFactory,
   RestTransportFactory,
 } from "@a2a-js/sdk/client"
+import { TaskNotFoundError } from "@a2a-js/sdk/errors"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Config } from "../../config.js"
@@ -119,7 +120,12 @@ async function delegate(
   })
   // Terminal tasks are immutable. Retain the context, but only attach follow-ups to a live task.
   const task = previous?.taskId
-    ? await client.getTask({ id: previous.taskId, historyLength: 0, tenant: "" }, { signal: deadline })
+    ? await client
+        .getTask({ id: previous.taskId, historyLength: 0, tenant: "" }, { signal: deadline })
+        .catch((error) => {
+          if (!(error instanceof TaskNotFoundError)) throw error
+          return undefined
+        })
     : undefined
   const state = task?.status?.state
   const taskId =

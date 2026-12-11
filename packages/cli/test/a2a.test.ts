@@ -126,7 +126,7 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
   }
 })
 
-test("delegates from the model tool and reuses an open task, then continues its context", async () => {
+test("delegates from the model tool and keeps context after a task completes or expires", async () => {
   await using directory = await tmpdir()
   const sent: { contextId?: string; taskId?: string }[] = []
   using remote = Bun.serve({
@@ -146,9 +146,11 @@ test("delegates from the model tool and reuses an open task, then continues its 
         })
       }
       const body = (await request.json()) as { id: string; method: string; params: { message: (typeof sent)[number] } }
+      if (body.method === "GetTask" && sent.length === 3)
+        return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32001, message: "Task expired" } })
       if (body.method === "SendMessage") sent.push(body.params.message)
       const task = {
-        id: sent.length > 2 ? "remote-task-2" : "remote-task",
+        id: sent.length > 2 ? `remote-task-${sent.length - 1}` : "remote-task",
         contextId: "remote-context",
         status: { state: sent.length === 1 ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_COMPLETED" },
       }
@@ -180,12 +182,15 @@ test("delegates from the model tool and reuses an open task, then continues its 
   const contextId = await send()
   await send(contextId)
   await send(contextId)
-  expect(sent).toHaveLength(3)
+  await send(contextId)
+  expect(sent).toHaveLength(4)
   expect(sent[0].contextId).toBeFalsy()
   expect(sent[0].taskId).toBeFalsy()
   expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
   expect(sent[2].contextId).toBe("remote-context")
   expect(sent[2].taskId).toBeFalsy()
+  expect(sent[3].contextId).toBe("remote-context")
+  expect(sent[3].taskId).toBeFalsy()
 })
 
 test("the disabled A2A command exits without starting a listener", async () => {
