@@ -279,7 +279,15 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
     Match.when("completed", (): Tool["state"] => ({
       status: "completed",
       input: call.input,
-      content: [{ type: "text", text: "" }],
+      content: [
+        {
+          type: "text",
+          text:
+            call.tool === "shell" && call.metadata?.dryRun === true && Predicate.isString(call.metadata.output)
+              ? call.metadata.output
+              : "",
+        },
+      ],
       metadata,
     })),
     Match.exhaustive,

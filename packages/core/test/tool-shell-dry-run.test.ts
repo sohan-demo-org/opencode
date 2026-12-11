@@ -194,6 +194,7 @@ describe("ShellTool dry-run mode", () => {
             status: "completed",
             truncated: false,
             dryRun: true,
+            output: expect.stringContaining("[dry-run] Command not executed."),
           })
           expect(result.output).toMatchObject({
             dryRun: true,
@@ -480,6 +481,14 @@ describe("ShellTool dry-run mode", () => {
           const text = (result.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("\n")
           expect(text).toContain("dryRun")
           expect(text).toContain("true")
+          const toolCalls = (result.metadata as { toolCalls?: Array<{ tool?: string; metadata?: Record<string, unknown> }> })
+            ?.toolCalls
+          expect(toolCalls?.[0]?.tool).toBe("shell")
+          expect(toolCalls?.[0]?.metadata).toMatchObject({
+            dryRun: true,
+            status: "completed",
+            output: expect.stringContaining("[dry-run] Command not executed."),
+          })
         }),
       ),
     ),

@@ -180,6 +180,7 @@ const source = {
   "ui.timeline.activity.explored": "Explored",
   "ui.timeline.activity.edited": "Edited",
   "ui.timeline.activity.ran": "Ran",
+  "ui.timeline.activity.previewed": "Previewed",
   "ui.timeline.activity.used": "Used",
   "ui.timeline.activity.usedOther": "used",
   "ui.timeline.activity.otherTool": "tool",

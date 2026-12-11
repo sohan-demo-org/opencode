@@ -1,6 +1,8 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
 import { getFilename } from "@opencode/util/path"
-import { factsOf, summarize, withoutFallbacks, type FactMode, type FactPart } from "../../timeline/facts"
+import { Predicate } from "effect"
+import { currentToolMetadata } from "../../message/current-tool-state"
+import { factsOf, summarize, toolName, withoutFallbacks, type FactMode, type FactPart } from "../../timeline/facts"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, splitToolNamespace } from "../codemode"
 import { launchKeys, verbKeys, workKey } from "../events"
 import type { ActivityGroupPart } from "./context-group"
@@ -139,8 +141,10 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
     explore: explore(true).join(", "),
   }[mode]
 
+  const verbKey = mode === "run" && isDryRunOnly(parts) ? "ui.timeline.activity.previewed" : modeVerb[mode]
+
   return {
-    verb: i18n.t(modeVerb[mode]),
+    verb: i18n.t(verbKey),
     main,
     chips: mode === "tool" ? directNamespaces : [],
     others: [...modePriority.filter((item) => item !== mode).flatMap((item) => others[item]), ...launched],
@@ -218,4 +222,32 @@ function toolTitle(name: string, i18n: UiI18n) {
   }[name]
 
   return key ? i18n.t(key) : name
+}
+
+function isDryRunOnly(parts: readonly ActivityGroupPart[]): boolean {
+  const runTools = parts.filter(
+    (part) => part.type === "tool" && (toolName(part.name) === "shell" || part.name === "execute"),
+  )
+
+  if (runTools.length === 0) return false
+
+  return runTools.every((part) => {
+    if (part.type !== "tool") return false
+    const metadata = currentToolMetadata(part)
+
+    if (toolName(part.name) === "shell") return metadata.dryRun === true
+
+    const calls = metadata.toolCalls
+
+    if (!Array.isArray(calls) || calls.length === 0) return false
+
+    return calls.every((item) => {
+      if (!Predicate.isObject(item) || Array.isArray(item)) return false
+
+      if (!Predicate.isString(item.tool) || toolName(item.tool) !== "shell") return false
+      const inner = item.metadata
+
+      return Predicate.isObject(inner) && !Array.isArray(inner) && inner.dryRun === true
+    })
+  })
 }

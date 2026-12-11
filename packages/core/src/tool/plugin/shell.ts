@@ -157,7 +157,7 @@ const toolResult = (output: Output, timeout?: number) => {
       ...ShellResult.metadata(output),
       ...(output.shellID !== undefined ? { shellID: output.shellID } : {}),
       ...(output.pid !== undefined ? { pid: output.pid } : {}),
-      ...(output.dryRun ? { dryRun: true } : {}),
+      ...(output.dryRun ? { dryRun: true, output: output.output } : {}),
     },
   }
 }
