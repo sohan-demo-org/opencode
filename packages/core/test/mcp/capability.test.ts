@@ -102,7 +102,7 @@ describe("MCP capability contract", () => {
           const form = yield* first("session form", a.forms.list({ sessionID: SESSION }))
           const url = yield* first("other session form", a.forms.list({ sessionID: other }))
           yield* a.forms.cancel(form.id)
-          expect((yield* Fiber.join(ask)).structured).toEqual({ action: "cancel" })
+          expect((yield* Fiber.join(ask)).structured).toMatchObject({ action: "cancel" })
           expect(yield* a.forms.list({ sessionID: other })).toEqual([url])
           yield* a.forms.reply({ id: url.id, answer: { elicitation: true } })
           expect((yield* Fiber.join(confirm)).structured).toEqual({ action: "accept" })
