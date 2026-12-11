@@ -8,7 +8,7 @@ import {
   type Part,
   type SendMessageRequest,
 } from "@a2a-js/sdk"
-import { ContentTypeNotSupportedError } from "@a2a-js/sdk/errors"
+import { ContentTypeNotSupportedError, UnsupportedOperationError } from "@a2a-js/sdk/errors"
 import {
   AgentEvent,
   DefaultRequestHandler,
@@ -109,14 +109,31 @@ function agentCard(url: string): AgentCard {
 }
 
 class TextRequestHandler extends DefaultRequestHandler {
+  constructor(
+    card: AgentCard,
+    store: InMemoryTaskStore,
+    private readonly executor: ReturnType<typeof makeExecutor>,
+  ) {
+    super(card, store, executor)
+  }
+
   override async sendMessage(params: SendMessageRequest, context: ServerCallContext) {
-    assertTextRequest(params)
+    this.validateMessage(params)
     return super.sendMessage(params, context)
   }
 
   override async *sendMessageStream(params: SendMessageRequest, context: ServerCallContext) {
-    assertTextRequest(params)
+    this.validateMessage(params)
     yield* super.sendMessageStream(params, context)
+  }
+
+  private validateMessage(params: SendMessageRequest) {
+    assertTextRequest(params)
+    const taskId = params.message?.taskId
+    if (taskId && this.executor.isRunning(taskId))
+      throw new UnsupportedOperationError(
+        "This task is still running. Wait for it to finish before sending a follow-up.",
+      )
   }
 }
 
@@ -136,11 +153,15 @@ function assertTextRequest(params: SendMessageRequest) {
     throw new ContentTypeNotSupportedError("OpenCode produces text/plain output")
 }
 
-function makeExecutor(client: OpenCodeClient, directory: string): AgentExecutor & { stop(): Promise<void> } {
+function makeExecutor(
+  client: OpenCodeClient,
+  directory: string,
+): AgentExecutor & { isRunning(taskId: string): boolean; stop(): Promise<void> } {
   const sessions = new Map<string, string>()
   const busy = new Set<string>()
   const running = new Map<string, { abort: AbortController; done: Promise<void> }>()
   return {
+    isRunning: (taskId) => running.has(taskId),
     execute(request, bus) {
       const { taskId, contextId, userMessage } = request
       const abort = new AbortController()

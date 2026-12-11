@@ -113,6 +113,12 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
   const id = pending.result.task.id
   try {
     await entered.promise
+    const followup = await (
+      await rpc(agent.url, "SendMessage", { message: message("Follow up while working", { taskId: id }) })
+    ).json()
+    expect(followup.error.code).toBe(-32004)
+    const original = await (await rpc(agent.url, "GetTask", { id })).json()
+    expect(original.result.status.state).toBe("TASK_STATE_WORKING")
     const canceled = await (await rpc(agent.url, "CancelTask", { id })).json()
     expect(canceled.result.status.state).toBe("TASK_STATE_CANCELED")
   } finally {
