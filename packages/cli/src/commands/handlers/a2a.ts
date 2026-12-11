@@ -84,14 +84,40 @@ export default Runtime.handler(
       res.json(AgentCard.toJSON(card))
     })
     if (requirePassword)
-      app.use((req, res, next) => {
+      app.use(async (req, res, next) => {
         const credential = Effect.runSync(basicCredential(req.headers.authorization))
-        if (ServerAuth.authorized(credential, auth)) {
-          next()
+        if (!ServerAuth.authorized(credential, auth)) {
+          res.setHeader("WWW-Authenticate", WWW_AUTHENTICATE)
+          res.sendStatus(401)
           return
         }
-        res.setHeader("WWW-Authenticate", WWW_AUTHENTICATE)
-        res.sendStatus(401)
+        if (ServerAuth.verifySession(Redacted.value(credential.password), auth)) {
+          // Only the private server has the live managed policy. Probe it as paired, not with the lease password.
+          const token = ServerAuth.issueSession({
+            username: endpoint.auth.username,
+            password: Option.some(endpoint.auth.password),
+          })
+          const access = token
+            ? await fetch(new URL("/api/info", endpoint.url), {
+                headers: Service.headers({ ...endpoint, auth: { ...endpoint.auth, password: token } }),
+                redirect: "error",
+                signal: AbortSignal.timeout(5_000),
+              }).catch(() => undefined)
+            : undefined
+          if (access?.status === 403) {
+            res
+              .status(403)
+              .type("json")
+              .send(await access.text())
+            return
+          }
+          await access?.body?.cancel()
+          if (!access?.ok) {
+            res.sendStatus(503)
+            return
+          }
+        }
+        next()
       })
     app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication }))
     console.log(`A2A listening on ${url}`)

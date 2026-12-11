@@ -11,7 +11,7 @@ The `a2a` flag gates both the listener and delegation tool. It's enabled by defa
 
 The listener binds to IPv4 loopback. It accepts text over JSON-RPC 2.0 and supports blocking and immediate sends, SSE streams, task lookup, and cancellation. OpenCode uses the project's model and permission configuration; it rejects requests for interactive tool approval. To connect from another machine, put an authenticated TLS proxy in front, forward a loopback `Host` header, and advertise the proxy's RPC URL with `--url`. Do not expose it without authentication.
 
-With `OPENCODE_PASSWORD` (or the legacy `OPENCODE_SERVER_PASSWORD`) set, every A2A RPC requires HTTP Basic authentication with username `opencode` and the configured password. The public Agent Card advertises this requirement without requiring credentials for discovery. Without a configured password, local RPCs remain unauthenticated.
+With `OPENCODE_PASSWORD` (or the legacy `OPENCODE_SERVER_PASSWORD`) set, every A2A RPC requires HTTP Basic authentication with username `opencode` and the configured password. Paired session tokens are accepted only when the server's `experimental.server.pair` policy allows remote access. The public Agent Card advertises Basic authentication without requiring credentials for discovery. Without a configured password, local RPCs remain unauthenticated.
 
 Send follow-up requests with the returned `contextId` to continue the same OpenCode session. Terminal tasks cannot be changed, so a follow-up creates a new task inside that context. Agent Card capabilities and task/context IDs are served by the current listener; its A2A task registry is not retained across restarts.
 

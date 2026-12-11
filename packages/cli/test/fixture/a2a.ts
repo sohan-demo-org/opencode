@@ -34,6 +34,7 @@ export function spawnA2ACli(
     stderr?: "pipe" | "inherit"
     signal?: AbortSignal
     password?: string
+    denyPairing?: boolean
   } = {},
 ) {
   return Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../../src/index.ts"), ...args], {
@@ -46,6 +47,9 @@ export function spawnA2ACli(
       OPENCODE_FLAGS: "-full_codemode",
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         experimental: { a2a: options.enabled ?? true },
+        ...(options.denyPairing
+          ? { policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] }
+          : {}),
         model: "fixture/chat",
         providers: {
           fixture: {
@@ -74,7 +78,7 @@ export function spawnA2ACli(
 export async function startAgent(
   directory: string,
   provider: ReturnType<typeof startProvider>,
-  options: { port?: number; remote?: string; mcp?: string; password?: string } = {},
+  options: { port?: number; remote?: string; mcp?: string; password?: string; denyPairing?: boolean } = {},
 ) {
   const child = spawnA2ACli(["a2a", "--port", String(options.port ?? 0)], directory, provider, options)
   try {

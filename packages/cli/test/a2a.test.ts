@@ -1,7 +1,8 @@
 import { Role, TaskState } from "@a2a-js/sdk"
 import { ClientFactory } from "@a2a-js/sdk/client"
+import { ServerAuth } from "@opencode/server/auth"
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import path from "node:path"
 import { serve } from "../../core/test/mcp/fixture/http"
 import { codingFile, codingResult, codingTask, completion, spawnA2ACli, startAgent, startProvider } from "./fixture/a2a"
@@ -84,6 +85,29 @@ test("requires the configured server password for every A2A RPC", async () => {
   const result = await rpc(agent.url, "GetTask", { id: "missing" }, 1, credentials)
   expect(result.status).toBe(200)
   expect(await result.json()).toMatchObject({ error: { code: -32001 } })
+})
+
+test.each([true, false])("enforces pairing policy for A2A RPCs (denied: %s)", async (denyPairing) => {
+  await using directory = await tmpdir()
+  using provider = startProvider()
+  const password = "fixture:password"
+  const token = ServerAuth.issueSession({ password: Option.some(password), username: "opencode" })
+  expect(token).toBeDefined()
+  await using agent = await startAgent(directory.path, provider, { password, denyPairing })
+  const params = { message: message("hello") }
+  const paired = await rpc(agent.url, "SendMessage", params, 1, `Basic ${btoa(`opencode:${token}`)}`)
+  expect(paired.status).toBe(denyPairing ? 403 : 200)
+  if (denyPairing) {
+    expect(await paired.json()).toMatchObject({
+      _tag: "ForbiddenError",
+      message: "Blocked by configuration policy: remote access is turned off",
+    })
+    const local = await rpc(agent.url, "SendMessage", params, 1, `Basic ${btoa(`opencode:${password}`)}`)
+    expect(local.status).toBe(200)
+    expect(await local.json()).toMatchObject({ result: { task: { status: { state: "TASK_STATE_COMPLETED" } } } })
+  } else {
+    expect(await paired.json()).toMatchObject({ result: { task: { status: { state: "TASK_STATE_COMPLETED" } } } })
+  }
 })
 
 test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellation without a password", async () => {
