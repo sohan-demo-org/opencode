@@ -32,7 +32,7 @@ import { Commands } from "../commands"
 export default Runtime.handler(
   Commands.commands.a2a,
   Effect.fnUntraced(function* (input) {
-    const endpoint = yield* Standalone.start()
+    const endpoint = yield* Standalone.start({ env: { OPENCODE_A2A_SERVER: "1" } })
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch })
     const directory = process.cwd()
     const flags = yield* Effect.tryPromise((signal) =>

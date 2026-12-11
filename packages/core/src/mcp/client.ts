@@ -245,6 +245,7 @@ export interface ElicitationHandler {
     readonly server: string
     readonly params: ElicitationParams
     readonly signal: AbortSignal
+    readonly sessionID?: Session.ID
   }) => Effect.Effect<ElicitationResult, Error>
   /**
    * Legacy era only: the server announces that a URL-mode elicitation finished out of band. Removed in
@@ -969,6 +970,14 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           ),
         ),
       callTool: (input) => {
+        const create = input.elicitation ?? elicitation?.create
+        const request =
+          create && input.sessionID
+            ? {
+                elicitation: (request: Parameters<typeof create>[0]) =>
+                  create({ ...request, sessionID: input.sessionID }),
+              }
+            : input
         const call = Effect.tryPromise({
           try: (signal) =>
             client.callTool(
@@ -978,7 +987,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                 ...(input.sessionID === undefined ? {} : { _meta: { "ai.opencode/sessionID": input.sessionID } }),
               },
               {
-                signal: claim(signal, input),
+                signal: claim(signal, request),
                 timeout: execution,
                 // Only asks for a progress token: progress on the response stream can keep proxies from closing it.
                 // The SDK timeout does not reset on progress; execution is the hard wall.

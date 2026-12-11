@@ -91,6 +91,22 @@ describe("MCP capability contract", () => {
         ])
 
         yield* elicitations(a, b)
+        if (row.era === "modern") {
+          const other = Session.ID.make("ses_other")
+          const ask = yield* a.mcp
+            .callTool({ server: "fixture", name: "ask", sessionID: SESSION })
+            .pipe(Effect.forkScoped)
+          const confirm = yield* a.mcp
+            .callTool({ server: "fixture", name: "confirm", sessionID: other })
+            .pipe(Effect.forkScoped)
+          const form = yield* first("session form", a.forms.list({ sessionID: SESSION }))
+          const url = yield* first("other session form", a.forms.list({ sessionID: other }))
+          yield* a.forms.cancel(form.id)
+          expect((yield* Fiber.join(ask)).structured).toEqual({ action: "cancel" })
+          expect(yield* a.forms.list({ sessionID: other })).toEqual([url])
+          yield* a.forms.reply({ id: url.id, answer: { elicitation: true } })
+          expect((yield* Fiber.join(confirm)).structured).toEqual({ action: "accept" })
+        }
 
         // A Location's own connection answers with its directory; a shared one belongs to no directory.
         const roots = yield* a.mcp.callTool({ server: "fixture", name: "roots" }).pipe(Effect.result)

@@ -1,7 +1,9 @@
 import { Role, TaskState } from "@a2a-js/sdk"
 import { ClientFactory } from "@a2a-js/sdk/client"
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
 import path from "node:path"
+import { serve } from "../../core/test/mcp/fixture/http"
 import { codingFile, codingResult, codingTask, completion, spawnA2ACli, startAgent, startProvider } from "./fixture/a2a"
 import { tmpdir } from "./fixture/tmpdir"
 
@@ -124,6 +126,37 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
   } finally {
     release.resolve()
   }
+})
+
+test("concurrent A2A contexts settle their own MCP input forms", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const mcp = yield* serve({ era: "modern" })
+        yield* Effect.promise(async () => {
+          await using directory = await tmpdir()
+          const both = Promise.withResolvers<void>()
+          let toolCalls = 0
+          using provider = startProvider(async (messages, request) => {
+            if (messages.at(-1)?.role === "tool" || !request.tools?.length) return completion("Done")
+            if (++toolCalls === 2) both.resolve()
+            await both.promise
+            return completion({ name: "fixture_ask", arguments: {} })
+          })
+          await using agent = await startAgent(directory.path, provider, { mcp: mcp.url })
+          const sends = await Promise.all(
+            ["First context", "Second context"].map(async (text) => {
+              const response = await rpc(agent.url, "SendMessage", { message: message(text) })
+              return (await response.json()).result.task
+            }),
+          )
+          expect(sends[0].contextId).not.toBe(sends[1].contextId)
+          expect(sends.map((task) => task.status.state)).toEqual(["TASK_STATE_FAILED", "TASK_STATE_FAILED"])
+          expect(mcp.seen.calls.filter((name) => name === "ask").length).toBeGreaterThanOrEqual(2)
+        })
+      }),
+    ),
+  )
 })
 
 test("delegates from the model tool and keeps context after a task completes or expires", async () => {

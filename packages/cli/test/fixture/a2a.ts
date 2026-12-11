@@ -27,7 +27,7 @@ export function spawnA2ACli(
   args: readonly string[],
   directory: string,
   provider: ReturnType<typeof startProvider>,
-  options: { remote?: string; enabled?: boolean; stderr?: "pipe" | "inherit"; signal?: AbortSignal } = {},
+  options: { remote?: string; mcp?: string; enabled?: boolean; stderr?: "pipe" | "inherit"; signal?: AbortSignal } = {},
 ) {
   return Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../../src/index.ts"), ...args], {
     cwd: directory,
@@ -49,7 +49,9 @@ export function spawnA2ACli(
         permissions: [
           { action: "edit", resource: "*", effect: "allow" },
           { action: "a2a_delegate", resource: "*", effect: "allow" },
+          ...(options.mcp ? [{ action: "fixture_ask", resource: "*", effect: "allow" }] : []),
         ],
+        ...(options.mcp ? { mcp: { fixture: { type: "remote", url: options.mcp, oauth: false } } } : {}),
         ...(options.remote ? { a2a: { remote: { url: options.remote } } } : {}),
       }),
     }),
@@ -63,7 +65,7 @@ export function spawnA2ACli(
 export async function startAgent(
   directory: string,
   provider: ReturnType<typeof startProvider>,
-  options: { port?: number; remote?: string } = {},
+  options: { port?: number; remote?: string; mcp?: string } = {},
 ) {
   const child = spawnA2ACli(["a2a", "--port", String(options.port ?? 0)], directory, provider, options)
   try {
