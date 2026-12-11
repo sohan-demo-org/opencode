@@ -631,6 +631,16 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         ),
       },
     }),
+    Spec.make("a2a", {
+      description: "Serve OpenCode as a local Agent2Agent v1.0 agent",
+      params: {
+        port: Flag.Int("port").pipe(
+          Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_535 }))),
+          Flag.withDefault(4097),
+        ),
+        url: serverURLFlag("Advertise this endpoint URL when behind an authenticated proxy"),
+      },
+    }),
     Spec.make("serve", {
       description: "Start the v2 API and web server",
       params: {

@@ -17,7 +17,7 @@ import { EOL } from "node:os"
 import { toolOutputText, type MiniToolPart } from "@opencode/tui/mini/tool"
 import { UI } from "./ui"
 
-type Input = {
+type PromptInput = {
   client: OpenCodeClient
   sessionID: string
   location: LocationRef
@@ -25,13 +25,16 @@ type Input = {
   files: { uri: string; name: string }[]
   agent?: string
   model?: ModelRef
-  thinking: boolean
-  format: "default" | "json"
   auto: boolean
   /** The server is private to this run, so MCP input requests in its location are this run's too. */
   standalone: boolean
   /** Aborted on SIGINT or SIGTERM: the run cancels its Session and background jobs, then returns. */
   signal: AbortSignal
+}
+
+type Input = PromptInput & {
+  thinking: boolean
+  format: "default" | "json"
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
 }
@@ -64,12 +67,22 @@ const PERMISSION_REJECTED_FEEDBACK =
  *   any state + abort (SIGINT/SIGTERM) → cancelling → done
  */
 export async function runNonInteractivePrompt(input: Input) {
+  const render = renderer(input)
+  const result = await executeNonInteractivePrompt(input, render)
+  if (!result) return
+  await render.reconcile(result.messages)
+  if (!result.error) return
+  process.exitCode = 1
+  render.error(result.error)
+}
+
+export async function executeNonInteractivePrompt(input: PromptInput, render?: ReturnType<typeof renderer>) {
+  if (input.signal.aborted) return
   const controller = new AbortController()
   const stream = input.client.event.subscribe({ signal: controller.signal })[Symbol.asyncIterator]()
   if ((await stream.next()).done) throw new Error("Event stream disconnected before prompt admission")
 
   const messageID = SessionMessage.ID.create()
-  const render = renderer(input)
   const state = {
     phase: "running" as "running" | "settled" | "cancelling",
     promoted: false,
@@ -96,7 +109,7 @@ export async function runNonInteractivePrompt(input: Input) {
 
   const replyPermission = async (request: PermissionRequest) => {
     const approve = input.auto && request.metadata?.required !== true
-    if (!approve)
+    if (!approve && render)
       UI.println(
         UI.Style.TEXT_WARNING_BOLD + "!",
         UI.Style.TEXT_NORMAL +
@@ -175,7 +188,7 @@ export async function runNonInteractivePrompt(input: Input) {
       // A busy period that ends before this prompt is delivered leaves the prompt queued for good.
       if (terminal && !state.promoted && terminal.error) state.failure ??= terminal.error
       if (terminal && state.promoted) state.outcomes.push(terminal)
-      if (state.promoted && state.phase === "running") await render.event(event)
+      if (state.promoted && state.phase === "running") await render?.event(event)
     }
   }
 
@@ -247,7 +260,7 @@ export async function runNonInteractivePrompt(input: Input) {
       if (state.failure || state.outcomes.length > 0 || projected.messages.some((item) => item.type === "idle")) {
         const pending = state.failure ? undefined : await background()
         if (!pending) return { ...projected, background: waited }
-        if (pending.length > 0 && pending.length !== shown) render.waiting(pending)
+        if (pending.length > 0 && pending.length !== shown) render?.waiting(pending)
         shown = pending.length || shown
         waited = true
       }
@@ -289,9 +302,10 @@ export async function runNonInteractivePrompt(input: Input) {
 
   try {
     const running = lifecycle()
-    const aborted = new Promise<undefined>((resolve) =>
-      input.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
-    )
+    const aborted = new Promise<undefined>((resolve) => {
+      if (input.signal.aborted) return resolve(undefined)
+      input.signal.addEventListener("abort", () => resolve(undefined), { once: true, signal: controller.signal })
+    })
     const settled = await Promise.race([running, aborted])
     // Requests failing during or after cancellation (e.g. the private server shutting down) are ignored.
     if (!settled) {
@@ -299,11 +313,7 @@ export async function runNonInteractivePrompt(input: Input) {
       return await cancel().catch(() => {})
     }
     state.phase = "settled"
-    await render.reconcile(settled.messages)
-    const error = finalError(settled, state)
-    if (!error) return
-    process.exitCode = 1
-    render.error(error)
+    return { messages: settled.messages, error: finalError(settled, state) }
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})

@@ -90,6 +90,25 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   mcp: ConfigMCP.Info.pipe(optional).annotate({
     description: "MCP server configuration",
   }),
+  a2a: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      url: Schema.String.check(
+        Schema.makeFilter((value) => {
+          const url = URL.parse(value)
+          return (
+            (url?.protocol === "http:" || url?.protocol === "https:") &&
+            !url.username &&
+            !url.password &&
+            !url.hash
+          )
+        }),
+      ).annotate({ description: "HTTP(S) origin or Agent Card URL without credentials or a fragment" }),
+      description: optional(Schema.String),
+    }),
+  ).pipe(optional).annotate({
+    description: "Named A2A v1.0 agents available for delegation",
+  }),
   compaction: ConfigCompaction.Info.pipe(optional).annotate({
     description: "Conversation compaction behavior",
   }),
