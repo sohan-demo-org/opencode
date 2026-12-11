@@ -233,6 +233,8 @@ test.each([
   ["polling", "echo"],
   ["streaming", "artifact-echo"],
   ["polling", "artifact-echo"],
+  ["streaming", "repeated-artifact"],
+  ["polling", "repeated-artifact"],
   ["streaming", "artifact"],
   ["polling", "artifact"],
   ["streaming", "message"],
@@ -244,7 +246,8 @@ test.each([
   const sent: { contextId?: string; taskId?: string }[] = []
   const received: unknown[] = []
   const repeatedTimestamp = question === "repeated-timestamp"
-  const artifactOnly = question === "artifact-echo"
+  const repeatedArtifact = question === "repeated-artifact"
+  const artifactOnly = question === "artifact-echo" || repeatedArtifact
   const inputRequired = {
     state: "TASK_STATE_INPUT_REQUIRED",
     timestamp: artifactOnly ? undefined : "2026-01-01T00:00:00Z",
@@ -274,7 +277,11 @@ test.each([
     state: "TASK_STATE_COMPLETED",
     message: { role: "ROLE_AGENT", messageId: "result", parts: [{ text: "I used your answer." }] },
   }
-  const progress = artifactOnly ? [working, echoedInput, completed] : [working, completed]
+  const progress = repeatedArtifact
+    ? [working, echoedInput, completed]
+    : artifactOnly
+      ? [echoedInput, working, completed]
+      : [working, completed]
   let followupPolls = 0
   using remote = Bun.serve({
     port: 0,
@@ -359,7 +366,7 @@ test.each([
   const contextId = await send()
   await send(contextId)
   expect(JSON.stringify(received[0])).toContain("What should I do?")
-  if (artifactOnly) {
+  if (question === "artifact-echo") {
     expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
     expect(JSON.stringify(received[1])).toContain("I used your answer.")
     return
@@ -368,6 +375,7 @@ test.each([
     expect(sent[1]).toMatchObject({ contextId: "remote-context", taskId: "remote-task" })
     expect(JSON.stringify(received[1])).toContain("TASK_STATE_INPUT_REQUIRED")
     expect(JSON.stringify(received[1])).toContain(nextQuestion)
+    if (repeatedArtifact && !streaming) expect(followupPolls).toBe(3)
     return
   }
   expect(JSON.stringify(received[1])).toContain("I used your answer.")

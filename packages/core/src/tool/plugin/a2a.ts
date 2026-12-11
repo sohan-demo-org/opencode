@@ -189,9 +189,19 @@ async function delegate(
   }
   let latest: Task | undefined
   const answered = previous?.inputIdentities
-  const shouldWait = (snapshot: Task) =>
-    isRunning(snapshot) ||
-    (answered && snapshot.id === taskId && inputIdentities(snapshot)?.every((identity) => answered.includes(identity)))
+  let sawNonInputRequired = false
+  const shouldWait = (snapshot: Task) => {
+    if (snapshot.status?.state !== TaskState.TASK_STATE_INPUT_REQUIRED) {
+      sawNonInputRequired = true
+      return isRunning(snapshot)
+    }
+    return (
+      !sawNonInputRequired &&
+      answered &&
+      snapshot.id === taskId &&
+      inputIdentities(snapshot)?.every((identity) => answered.includes(identity))
+    )
+  }
   try {
     if (card.capabilities?.streaming) {
       for await (const { payload } of client.sendMessageStream(request, options)) {
