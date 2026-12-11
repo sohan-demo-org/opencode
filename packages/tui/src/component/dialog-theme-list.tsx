@@ -1,15 +1,27 @@
+import * as fuzzysort from "fuzzysort"
 import { DialogSelect, type DialogSelectOption, type DialogSelectRef } from "../ui/dialog-select"
 import { useThemes } from "../context/theme"
 import { useDialog } from "../ui/dialog"
-import { createMemo, onCleanup } from "solid-js"
+import { createMemo, createSignal, onCleanup } from "solid-js"
 import { FavoriteMarker } from "./model-options"
 
 /** `onClose` returns to the caller, e.g. Settings, instead of closing every dialog. */
 export function DialogThemeList(props: { onClose?: () => void }) {
   const themes = useThemes()
+  const [query, setQuery] = createSignal("")
   const options = createMemo<DialogSelectOption<string>[]>(() => {
     const names = Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
     const favoriteSet = new Set(themes.favorites())
+    const needle = query().trim()
+
+    if (needle) {
+      return fuzzysort.go(needle, names).map((result) => ({
+        title: result.target,
+        value: result.target,
+        footer: favoriteSet.has(result.target) ? <FavoriteMarker /> : undefined,
+      }))
+    }
+
     const pinned = names.filter((name) => favoriteSet.has(name))
     const remaining = names.filter((name) => !favoriteSet.has(name))
 
@@ -26,13 +38,11 @@ export function DialogThemeList(props: { onClose?: () => void }) {
         value,
         category: "Favorites",
         footer: <FavoriteMarker />,
-        searchFooter: <FavoriteMarker />,
       })),
       ...remaining.map((value) => ({
         title: value,
         value,
         category: "Themes",
-        searchFooter: "",
       })),
     ]
   })
@@ -52,6 +62,7 @@ export function DialogThemeList(props: { onClose?: () => void }) {
       titlePlaceholder="Search themes"
       options={options()}
       flat={true}
+      skipFilter={true}
       preserveSelection
       current={initial}
       onCancel={props.onClose}
@@ -76,8 +87,9 @@ export function DialogThemeList(props: { onClose?: () => void }) {
       ref={(r) => {
         ref = r
       }}
-      onFilter={(query) => {
-        if (query.length === 0) {
+      onFilter={(next) => {
+        setQuery(next)
+        if (next.length === 0) {
           themes.set(initial)
           return
         }

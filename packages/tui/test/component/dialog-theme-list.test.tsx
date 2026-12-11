@@ -154,17 +154,37 @@ test("persists starred themes across restarts", async () => {
   }
 })
 
-test("typing f filters themes instead of toggling favorite", async () => {
+test("typing f filters by theme name only and does not match Favorites category", async () => {
   await using dir = await tmpdir()
   const state = path.join(dir.path, "state")
   const home = path.join(dir.path, "home")
-  const { app } = await renderThemeDialog({ state, home })
+  const { app, storage } = await renderThemeDialog({ state, home })
   try {
-    await app.mockInput.typeText("flexoki")
+    // Pin nord (which has no 'f' in its name), then clear and search for 'f'.
+    await app.mockInput.typeText("nord")
+    await app.renderOnce()
+    app.mockInput.pressKey("f", { ctrl: true })
+    await app.renderOnce()
+    for (let i = 0; i < 4; i++) app.mockInput.pressBackspace()
+    await app.renderOnce()
+
+    await app.mockInput.typeText("f")
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("flexoki")
+    expect(frame).not.toContain("nord")
     expect(frame).not.toContain("unfavorite")
+
+    // Unpinning while filtered keeps the same theme highlighted and previewed.
+    app.mockInput.pressBackspace()
+    await app.mockInput.typeText("nord")
+    await app.renderOnce()
+    app.mockInput.pressKey("f", { ctrl: true })
+    await app.renderOnce()
+    const afterUnpin = app.captureCharFrame()
+    expect(afterUnpin).toContain("nord")
+    expect(afterUnpin).not.toContain("unfavorite")
+    await storage.flush()
   } finally {
     app.renderer.destroy()
   }
