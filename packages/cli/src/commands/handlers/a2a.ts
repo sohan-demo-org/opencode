@@ -3,8 +3,8 @@ import { createServer } from "node:http"
 import {
   A2A_PROTOCOL_VERSION,
   AGENT_CARD_PATH,
+  AgentCard,
   TaskState,
-  type AgentCard,
   type Part,
   type SendMessageRequest,
 } from "@a2a-js/sdk"
@@ -16,12 +16,15 @@ import {
   type AgentExecutor,
   type ServerCallContext,
 } from "@a2a-js/sdk/server"
-import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express"
+import { jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express"
 import { Service } from "@opencode/client/effect/service"
 import { OpenCode, type OpenCodeClient } from "@opencode/client/promise"
+import { ServerAuth } from "@opencode/server/auth"
+import { basicCredential, WWW_AUTHENTICATE } from "@opencode/server/middleware/authorization"
 import { noTimeoutFetch } from "@opencode/util/no-timeout-fetch"
-import { Effect, Option } from "effect"
+import { Effect, Option, Redacted } from "effect"
 import express from "express"
+import { Env } from "../../env"
 import { Runtime } from "../../framework/runtime"
 import { executeNonInteractivePrompt } from "../../run/noninteractive"
 import { waitForPlugins } from "../../services/plugin-startup"
@@ -32,7 +35,13 @@ import { Commands } from "../commands"
 export default Runtime.handler(
   Commands.commands.a2a,
   Effect.fnUntraced(function* (input) {
+    const password = yield* Env.password
     const endpoint = yield* Standalone.start({ env: { OPENCODE_A2A_SERVER: "1" } })
+    const auth = {
+      username: endpoint.auth.username,
+      password: Option.map(Option.fromUndefinedOr(password), Redacted.value),
+    }
+    const requirePassword = ServerAuth.required(auth)
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch })
     const directory = process.cwd()
     const flags = yield* Effect.tryPromise((signal) =>
@@ -61,11 +70,8 @@ export default Runtime.handler(
       if (!address || typeof address === "string") throw new Error("A2A listener did not bind to a TCP port")
       return `http://127.0.0.1:${address.port}/`
     })
-    const requestHandler = new TextRequestHandler(
-      agentCard(Option.getOrElse(input.url, () => url)),
-      new InMemoryTaskStore(),
-      executor,
-    )
+    const card = agentCard(Option.getOrElse(input.url, () => url), requirePassword)
+    const requestHandler = new TextRequestHandler(card, new InMemoryTaskStore(), executor)
     app.use((req, res, next) => {
       if (req.headers.origin || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host ?? "")) {
         res.sendStatus(403)
@@ -73,14 +79,27 @@ export default Runtime.handler(
       }
       next()
     })
-    app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: requestHandler }))
+    app.get(`/${AGENT_CARD_PATH}`, (_req, res) => {
+      res.setHeader("Cache-Control", "public, max-age=3600")
+      res.json(AgentCard.toJSON(card))
+    })
+    if (requirePassword)
+      app.use((req, res, next) => {
+        const credential = Effect.runSync(basicCredential(req.headers.authorization))
+        if (ServerAuth.authorized(credential, auth)) {
+          next()
+          return
+        }
+        res.setHeader("WWW-Authenticate", WWW_AUTHENTICATE)
+        res.sendStatus(401)
+      })
     app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication }))
     console.log(`A2A listening on ${url}`)
     return yield* Effect.never
   }),
 )
 
-function agentCard(url: string): AgentCard {
+function agentCard(url: string, requirePassword: boolean): AgentCard {
   return {
     name: "OpenCode",
     description: "Coding agent working in the directory where OpenCode was started.",
@@ -88,8 +107,21 @@ function agentCard(url: string): AgentCard {
     provider: undefined,
     supportedInterfaces: [{ url, protocolBinding: "JSONRPC", protocolVersion: A2A_PROTOCOL_VERSION, tenant: "" }],
     capabilities: { streaming: true, extensions: [] },
-    securitySchemes: {},
-    securityRequirements: [],
+    securitySchemes: requirePassword
+      ? {
+          basic: {
+            scheme: {
+              $case: "httpAuthSecurityScheme",
+              value: {
+                scheme: "basic",
+                description: "OpenCode server password (username: opencode)",
+                bearerFormat: "",
+              },
+            },
+          },
+        }
+      : {},
+    securityRequirements: requirePassword ? [{ schemes: { basic: { list: [] } } }] : [],
     defaultInputModes: ["text/plain"],
     defaultOutputModes: ["text/plain"],
     skills: [

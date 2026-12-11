@@ -27,13 +27,22 @@ export function spawnA2ACli(
   args: readonly string[],
   directory: string,
   provider: ReturnType<typeof startProvider>,
-  options: { remote?: string; mcp?: string; enabled?: boolean; stderr?: "pipe" | "inherit"; signal?: AbortSignal } = {},
+  options: {
+    remote?: string
+    mcp?: string
+    enabled?: boolean
+    stderr?: "pipe" | "inherit"
+    signal?: AbortSignal
+    password?: string
+  } = {},
 ) {
   return Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../../src/index.ts"), ...args], {
     cwd: directory,
     env: isolatedEnv(directory, {
       BUN_OPTIONS: `--preload=${fileURLToPath(import.meta.resolve("@opentui/solid/preload"))}`,
       OPENCODE_PRINT_LOGS: "1",
+      OPENCODE_PASSWORD: options.password,
+      OPENCODE_SERVER_PASSWORD: undefined,
       OPENCODE_FLAGS: "-full_codemode",
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         experimental: { a2a: options.enabled ?? true },
@@ -65,7 +74,7 @@ export function spawnA2ACli(
 export async function startAgent(
   directory: string,
   provider: ReturnType<typeof startProvider>,
-  options: { port?: number; remote?: string; mcp?: string } = {},
+  options: { port?: number; remote?: string; mcp?: string; password?: string } = {},
 ) {
   const child = spawnA2ACli(["a2a", "--port", String(options.port ?? 0)], directory, provider, options)
   try {
@@ -129,7 +138,10 @@ if (import.meta.main) {
   const directory = process.argv[2]
   if (!directory) throw new Error("Pass an isolated workspace as the first argument")
   using provider = startProvider()
-  await using agent = await startAgent(directory, provider, { port: Number(process.argv[3] ?? 0) })
+  await using agent = await startAgent(directory, provider, {
+    port: Number(process.argv[3] ?? 0),
+    password: process.env.OPENCODE_PASSWORD ?? process.env.OPENCODE_SERVER_PASSWORD,
+  })
   console.log(`A2A fixture: ${agent.url}`)
   process.on("SIGINT", () => process.exit())
   await agent.exited

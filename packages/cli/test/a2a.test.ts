@@ -14,10 +14,10 @@ const message = (text: string, links?: { contextId?: string; taskId?: string }) 
   ...links,
 })
 
-const rpc = (url: string, method: string, params: object, id = 1) =>
+const rpc = (url: string, method: string, params: object, id = 1, authorization?: string) =>
   fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", "a2a-version": "1.0" },
+    headers: { "content-type": "application/json", "a2a-version": "1.0", ...(authorization ? { authorization } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   })
 
@@ -50,7 +50,43 @@ test("the official A2A client sends a coding task and receives its result", asyn
   expect(await Bun.file(path.join(directory.path, "hello.py")).text()).toBe(codingFile)
 })
 
-test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellation", async () => {
+test("requires the configured server password for every A2A RPC", async () => {
+  await using directory = await tmpdir()
+  using provider = startProvider()
+  const password = "fixture:password"
+  await using agent = await startAgent(directory.path, provider, { password })
+  for (const [method, params] of [
+    ["SendMessage", { message: message("hello") }],
+    ["SendStreamingMessage", { message: message("hello") }],
+    ["GetTask", { id: "missing" }],
+    ["CancelTask", { id: "missing" }],
+  ] as const) {
+    const response = await rpc(agent.url, method, params)
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toMatch(/^Basic /)
+    await response.text()
+  }
+  const cardResponse = await fetch(new URL("/.well-known/agent-card.json", agent.url))
+  expect(cardResponse.status).toBe(200)
+  expect(await cardResponse.json()).toMatchObject({
+    securitySchemes: { basic: { httpAuthSecurityScheme: { scheme: "basic" } } },
+    securityRequirements: [{ schemes: { basic: {} } }],
+  })
+  const invalid = await rpc(agent.url, "GetTask", { id: "missing" }, 1, `Basic ${btoa("opencode:wrong")}`)
+  expect(invalid.status).toBe(401)
+  await invalid.text()
+  const credentials = `Basic ${btoa(`opencode:${password}`)}`
+  const stream = await rpc(agent.url, "SendStreamingMessage", { message: message("hello") }, 1, credentials)
+  expect(stream.status).toBe(200)
+  expect(stream.headers.get("content-type")).toContain("text/event-stream")
+  const events = await stream.text()
+  expect(events).toContain("TASK_STATE_COMPLETED")
+  const result = await rpc(agent.url, "GetTask", { id: "missing" }, 1, credentials)
+  expect(result.status).toBe(200)
+  expect(await result.json()).toMatchObject({ error: { code: -32001 } })
+})
+
+test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellation without a password", async () => {
   await using directory = await tmpdir()
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -73,6 +109,8 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
     capabilities: { streaming: true },
     supportedInterfaces: [{ url: agent.url, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
   })
+  expect(card.securitySchemes ?? {}).toEqual({})
+  expect(card.securityRequirements ?? []).toEqual([])
 
   const stream = await rpc(agent.url, "SendStreamingMessage", { message: message("remember the test marker") })
   expect(stream.headers.get("content-type")).toContain("text/event-stream")

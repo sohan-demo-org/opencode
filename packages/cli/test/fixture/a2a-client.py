@@ -4,6 +4,7 @@
 # ///
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -14,8 +15,11 @@ from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
 
 
 async def main(url: str, workspace: Path) -> None:
-    async with httpx.AsyncClient(timeout=30) as http:
-        card = await A2ACardResolver(http, url).get_agent_card()
+    async with httpx.AsyncClient(timeout=30) as discovery:
+        card = await A2ACardResolver(discovery, url).get_agent_card()
+    password = os.environ.get("OPENCODE_PASSWORD", os.environ.get("OPENCODE_SERVER_PASSWORD"))
+    auth = httpx.BasicAuth("opencode", password) if password else None
+    async with httpx.AsyncClient(timeout=30, auth=auth) as http:
         assert card.name == "OpenCode"
         assert card.supported_interfaces[0].protocol_version == "1.0"
         print(f"Discovered {card.name}, A2A {card.supported_interfaces[0].protocol_version}")
