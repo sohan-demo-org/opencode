@@ -7,7 +7,7 @@ import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
-import { DateTime, Effect, Stream } from "effect"
+import { Clock, DateTime, Effect, Option, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
@@ -31,6 +31,13 @@ import {
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
+
+const MaxSessionsLimit = 200
+const MaxStatsRangeMs = 10 * 366 * 24 * 60 * 60 * 1_000
+
+function isValidTimestamp(value: number) {
+  return Number.isFinite(value) && Option.isSome(DateTime.make(value))
+}
 
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
@@ -92,6 +99,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.list",
         Effect.fnUntraced(function* (ctx) {
+          if (ctx.query.limit !== undefined && ctx.query.limit > MaxSessionsLimit)
+            return yield* new InvalidRequestError({
+              message: `Limit must be at most ${MaxSessionsLimit}`,
+              field: "limit",
+            })
           return yield* session
             .list(ctx.query)
             .pipe(
@@ -105,6 +117,22 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.stats",
         Effect.fnUntraced(function* (ctx) {
+          if (ctx.query.from !== undefined && !isValidTimestamp(ctx.query.from))
+            return yield* new InvalidRequestError({ message: "Invalid timestamp", field: "from" })
+          if (ctx.query.to !== undefined && !isValidTimestamp(ctx.query.to))
+            return yield* new InvalidRequestError({ message: "Invalid timestamp", field: "to" })
+          const now = yield* Clock.currentTimeMillis
+          const effectiveTo = ctx.query.to ?? now
+          if (ctx.query.from !== undefined && effectiveTo - ctx.query.from > MaxStatsRangeMs)
+            return yield* new InvalidRequestError({
+              message: "Stats range exceeds maximum allowed span",
+              field: "from",
+            })
+          if (ctx.query.from === undefined && ctx.query.to !== undefined && ctx.query.to > now + MaxStatsRangeMs)
+            return yield* new InvalidRequestError({
+              message: "Stats range end is too far in the future",
+              field: "to",
+            })
           const timezone = ctx.query.timezone ?? "UTC"
           yield* Effect.try({
             try: () => new Intl.DateTimeFormat("en-US", { timeZone: timezone }),
