@@ -47,7 +47,7 @@ describe("group labels", () => {
           ],
         },
       },
-      time: { start: 0, end: 1 },
+      time: { created: 0, completed: 1 },
     })
 
     expect(flattened.flattened).toBe(true)
