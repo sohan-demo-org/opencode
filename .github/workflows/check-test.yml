@@ -108,6 +108,18 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      - name: Install ripgrep
+        if: runner.os == 'Linux'
+        run: |
+          version=16.0.0
+          archive="ripgrep-$version-x86_64-unknown-linux-musl"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive.tar.gz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/$version/$archive.tar.gz"
+          echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive.tar.gz" | sha256sum --check
+          tar -xzf "$archive.tar.gz"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+
       - name: Test Effect simplification rules
         if: runner.os == 'Linux'
         run: bun run test:effect-simplification-rules
