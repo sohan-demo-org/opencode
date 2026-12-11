@@ -78,7 +78,7 @@ it.live("uses base configuration without depending on process.cwd()", () =>
   }),
 )
 
-it.live("rejects unknown image and decision models and duplicate question names", () =>
+it.live("rejects unknown image and decision models and duplicate question names and choice values", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-media-")))
     const handler = yield* ServerFetch.make({
@@ -109,6 +109,25 @@ it.live("rejects unknown image and decision models and duplicate question names"
     }
     const duplicate = yield* post("decisions", { model, input: [], questions: [question, question] })
     expect(duplicate.status).toBe(400)
+    const choice = (values: ReadonlyArray<string | boolean>) => ({
+      type: "choice",
+      name: "topic",
+      instructions: "Which topic is this?",
+      choices: values.map((value) => ({ value })),
+    })
+    const repeated = yield* post("decisions", {
+      model,
+      input: [],
+      questions: [question, choice(["billing", "billing"])],
+    })
+    expect(repeated.status).toBe(400)
+    expect(yield* Effect.promise(() => repeated.json())).toMatchObject({
+      _tag: "InvalidRequestError",
+      field: "questions",
+      message: "Choice values must be unique in decision question topic",
+    })
+    const typed = yield* post("decisions", { model, input: [], questions: [choice([true, "true"])] })
+    expect(typed.status).toBe(404)
   }),
 )
 
