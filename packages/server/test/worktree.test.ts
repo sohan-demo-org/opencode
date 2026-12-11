@@ -274,3 +274,67 @@ live(
     }),
   30_000,
 )
+
+live("rejects path traversal in worktree name and invalid paths on create and remove", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-validation-")))
+    const directory = path.join(tmp.path, "repo")
+    const parent = path.join(tmp.path, "worktrees")
+    const escaped = path.join(tmp.path, "escaped")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(directory)
+      await fs.mkdir(parent)
+      await initRepo(directory)
+    })
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+    yield* Effect.promise(async () => {
+      const session = await api.session.create({ location: { directory } })
+      const projectID = session.projectID
+
+      for (const name of ["../escaped", "../../escaped", "a/b", "a\\b", ".", "..", "", "bad\u0000name"]) {
+        const res = await fetch(`${server.base}/api/worktree`, {
+          method: "POST",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ projectID, directory: parent, name }),
+        })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({
+          _tag: "WorktreeError",
+          name: "WorktreeError",
+          data: { message: "Invalid worktree name: must be a single path segment" },
+        })
+      }
+      expect(await fs.exists(escaped)).toBe(false)
+
+      for (const body of [
+        { projectID, directory: "relative/dir" },
+        { projectID, directory: `${parent}\u0000bad` },
+        { projectID, from: "relative/source" },
+        { projectID, from: `${directory}\u0000bad` },
+      ]) {
+        const res = await fetch(`${server.base}/api/worktree`, {
+          method: "POST",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({ _tag: "WorktreeError", name: "WorktreeError" })
+      }
+
+      for (const badDir of ["relative/dir", `${parent}\u0000bad`]) {
+        const res = await fetch(`${server.base}/api/worktree`, {
+          method: "DELETE",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ projectID, directory: badDir, force: false }),
+        })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({
+          _tag: "WorktreeError",
+          name: "WorktreeError",
+          data: { message: "Invalid worktree directory: must be an absolute path" },
+        })
+      }
+    })
+  }),
+)

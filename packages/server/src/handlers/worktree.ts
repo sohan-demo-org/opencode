@@ -5,6 +5,7 @@ import { ProjectNotFoundError } from "@opencode/protocol/errors"
 import { WorktreeError } from "@opencode/protocol/groups/worktree"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
+import path from "path"
 import { Api } from "../api"
 
 export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (handlers) =>
@@ -14,15 +15,49 @@ export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (han
       .handle("worktree.list", (ctx) =>
         worktrees.list(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
       )
-      .handle("worktree.create", (ctx) => worktrees.create(ctx.payload).pipe(badRequest))
-      .handle("worktree.remove", (ctx) =>
-        worktrees.remove(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),
-      )
+      .handle("worktree.create", (ctx) => {
+        const error = validateCreateInput(ctx.payload)
+        if (error) return Effect.fail(error)
+        return worktrees.create(ctx.payload).pipe(badRequest)
+      })
+      .handle("worktree.remove", (ctx) => {
+        const error = validateAbsolutePath(ctx.payload.directory, "directory")
+        if (error) return Effect.fail(error)
+        return worktrees.remove(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make()))
+      })
       .handle("worktree.refresh", (ctx) =>
         worktrees.refresh(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),
       )
   }),
 )
+
+function worktreeError(message: string) {
+  return new WorktreeError({ name: "WorktreeError", data: { message } })
+}
+
+function validateAbsolutePath(value: string, field: string) {
+  if (value.includes("\u0000") || !path.isAbsolute(value))
+    return worktreeError(`Invalid worktree ${field}: must be an absolute path`)
+}
+
+function validateCreateInput(payload: Worktree.CreateInput) {
+  if (payload.name !== undefined) {
+    if (
+      payload.name.length === 0 ||
+      payload.name === "." ||
+      payload.name === ".." ||
+      payload.name.includes("/") ||
+      payload.name.includes("\\") ||
+      payload.name.includes("\u0000")
+    )
+      return worktreeError("Invalid worktree name: must be a single path segment")
+  }
+  if (payload.directory !== undefined) {
+    const error = validateAbsolutePath(payload.directory, "directory")
+    if (error) return error
+  }
+  if (payload.from !== undefined) return validateAbsolutePath(payload.from, "from")
+}
 
 function badRequest<A, R>(effect: Effect.Effect<A, Worktree.Error, R>) {
   return effect.pipe(
