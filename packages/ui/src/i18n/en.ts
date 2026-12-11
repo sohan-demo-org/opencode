@@ -233,6 +233,7 @@ const source = {
   "ui.timeline.shell.exit": "Exit {{code}}",
   "ui.timeline.shell.timedOut": "Timed out",
   "ui.timeline.shell.stopped": "Stopped",
+  "ui.timeline.shell.dryRun": "Dry run",
   "ui.timeline.script.title": "Script",
   "ui.timeline.script.backgrounded": "Running in background",
   "ui.timeline.codemode.loadedTools": "Loaded {{name}} tools",

@@ -50,13 +50,15 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
+  shell_dry_run:
+    "Run shell tool calls in dry-run mode without executing commands, returning the resolved command, working directory, shell, and evaluated permissions instead. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=shell_dry_run or experimental.shell_dry_run: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select"]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds"])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds", "shell_dry_run"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])
