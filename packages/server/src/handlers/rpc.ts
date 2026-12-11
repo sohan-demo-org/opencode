@@ -11,9 +11,25 @@ export const RpcHandler = HttpApiBuilder.group(Api, "server.rpc", (handlers) =>
       const output = yield* rpc.call(params.rpcID, params.method, payload.input)
       return output === undefined ? {} : { output }
     }).pipe(
+      Effect.tapError((error) =>
+        error.type === "rpc.invalid_output" || error.type === "rpc.internal"
+          ? Effect.logError("rpc call failed", {
+              rpc: params.rpcID,
+              method: params.method,
+              type: error.type,
+              reason: error.message,
+            })
+          : Effect.void,
+      ),
       Effect.mapError((error) =>
         error.type === "rpc.invalid_output" || error.type === "rpc.internal"
-          ? new RpcInternalError({ type: error.type, message: error.message })
+          ? new RpcInternalError({
+              type: error.type,
+              message:
+                error.type === "rpc.invalid_output"
+                  ? "RPC returned invalid output. Check server logs for details."
+                  : "RPC call failed",
+            })
           : new RpcError({
               type: error.type,
               message: error.message,

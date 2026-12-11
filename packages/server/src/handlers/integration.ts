@@ -23,6 +23,15 @@ const statements = Effect.fnUntraced(function* () {
 const isMcp = (integration: { readonly metadata?: { readonly source?: unknown } } | undefined) =>
   integration?.metadata?.source === "mcp"
 
+function parseWellKnownOrigin(raw: string) {
+  const parsed = URL.parse(raw.trim().replace(/\/+$/, ""))
+  if (!parsed) return undefined
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
+  if (parsed.username || parsed.password) return undefined
+  if ((parsed.pathname !== "/" && parsed.pathname !== "") || parsed.search || parsed.hash) return undefined
+  return parsed.origin
+}
+
 // `integration.connect` decides which integrations are listed and can be connected. Credential creation shares it.
 export const requireConnectable = Effect.fnUntraced(function* (integrationID: Integration.ID) {
   const integrations = yield* Integration.Service
@@ -86,12 +95,19 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       .handle(
         "integration.wellknown.add",
         Effect.fnUntraced(function* (ctx) {
+          const origin = parseWellKnownOrigin(ctx.payload.url)
+          if (!origin)
+            return yield* new InvalidRequestError({
+              message: "Well-known URL must be a valid http or https origin",
+              field: "url",
+              kind: "well_known_discovery",
+            })
           const wellknown = yield* WellKnown.Service
           const integration = yield* Integration.Service
-          // Well-known sources are integrations keyed by their origin as entered.
-          yield* requireConnectable(Integration.ID.make(ctx.payload.url.replace(/\/+$/, "")))
+          // Well-known sources are integrations keyed by their canonical origin.
+          yield* requireConnectable(Integration.ID.make(origin))
           yield* wellknown
-            .add(ctx.payload.url)
+            .add(origin)
             .pipe(
               Effect.mapError(
                 (error) => new InvalidRequestError({ message: error.message, kind: "well_known_discovery" }),
@@ -106,10 +122,16 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
+          const integration = yield* service.get(ctx.params.integrationID)
+          if (!integration)
             return yield* new IntegrationNotFoundError({
               integrationID: ctx.params.integrationID,
               message: `Integration not found: ${ctx.params.integrationID}`,
+            })
+          if (!integration.methods.some((method) => method.type === "key"))
+            return yield* new InvalidRequestError({
+              message: `Integration does not support key authentication: ${ctx.params.integrationID}`,
+              kind: "integration_method_not_found",
             })
           yield* authorize(
             service.connection.key({
@@ -148,6 +170,18 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
+          const integration = yield* service.get(ctx.params.integrationID)
+          if (!integration)
+            return yield* new InvalidRequestError({
+              message: `Integration not found: ${ctx.params.integrationID}`,
+              kind: "integration_not_found",
+            })
+          if (!integration.methods.some((method) => method.type === "oauth" && method.id === ctx.payload.methodID))
+            return yield* new InvalidRequestError({
+              message: `Integration method not found: ${ctx.payload.methodID}`,
+              field: "methodID",
+              kind: "integration_method_not_found",
+            })
           return yield* response(
             authorize(
               service.oauth.connect({

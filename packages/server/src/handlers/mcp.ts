@@ -4,6 +4,7 @@ import { Mcp } from "@opencode/core/mcp/index"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { ForbiddenError, McpServerNotFoundError } from "@opencode/protocol/errors"
+import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
 import { Effect, Queue } from "effect"
 import { HttpServerResponse } from "effect/http"
@@ -154,6 +155,8 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
             return HttpServerResponse.empty({ status: 403 })
           if (!ctx.query.ticket && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
             return HttpServerResponse.empty({ status: 401 })
+          if (!isWebSocketUpgrade(ctx.request))
+            return HttpServerResponse.empty({ status: 426, headers: { upgrade: "websocket" } })
 
           return yield* Effect.gen(function* () {
             const mcp = yield* Mcp.Service
