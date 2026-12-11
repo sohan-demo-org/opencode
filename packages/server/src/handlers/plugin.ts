@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/core/plugin"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
-import { Cause, Effect, Exit } from "effect"
+import { Effect, Exit } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
@@ -70,7 +70,8 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
         const inventory = new Set(
           (yield* plugins.list()).flatMap((plugin) => (plugin.source.type === "package" ? [plugin.source.target] : [])),
         )
-        const unknown = ctx.payload.targets.filter((target) => !inventory.has(target))
+        const targets = [...new Set(ctx.payload.targets)]
+        const unknown = targets.filter((target) => !inventory.has(target))
         if (unknown.length)
           return yield* new InvalidRequestError({
             message: `Plugin packages are not in the current server inventory: ${unknown.join(", ")}`,
@@ -79,17 +80,23 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
         const updates = yield* PluginUpdate.Service
         // Let every update run to completion instead of interrupting the rest on the first failure.
         const failures = yield* Effect.forEach(
-          ctx.payload.targets,
+          targets,
           (target) =>
             updates.update(target).pipe(
               Effect.exit,
-              Effect.map((exit) => (Exit.isFailure(exit) ? [`${target}: ${Cause.pretty(exit.cause)}`] : [])),
+              Effect.flatMap((exit) =>
+                Exit.isFailure(exit)
+                  ? Effect.logError("failed to update plugin package", { target, cause: exit.cause }).pipe(
+                      Effect.as([target]),
+                    )
+                  : Effect.succeed([]),
+              ),
             ),
           { concurrency: "unbounded" },
         ).pipe(Effect.map((results) => results.flat()))
         if (failures.length)
           return yield* new ServiceUnavailableError({
-            message: `Failed to update plugin packages: ${failures.join("; ")}`,
+            message: `Failed to update plugin packages: ${failures.join(", ")}. Check server logs for details.`,
             service: "plugin",
           })
       }),
