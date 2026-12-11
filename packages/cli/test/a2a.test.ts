@@ -210,22 +210,35 @@ test.each([
   ["streaming", "artifact"],
   ["polling", "artifact"],
   ["streaming", "message"],
+  ["streaming", "repeated-message"],
+  ["polling", "repeated-timestamp"],
 ])("keeps context across remote task states (%s, %s)", async (mode, question) => {
   await using directory = await tmpdir()
   const streaming = mode === "streaming"
   const sent: { contextId?: string; taskId?: string }[] = []
   const received: unknown[] = []
+  const repeatedTimestamp = question === "repeated-timestamp"
   const inputRequired = {
     state: "TASK_STATE_INPUT_REQUIRED",
-    message: { role: "ROLE_AGENT", messageId: "question", parts: [{ text: "What should I do?" }] },
+    timestamp: "2026-01-01T00:00:00Z",
+    message: {
+      role: "ROLE_AGENT",
+      messageId: repeatedTimestamp ? undefined : "question",
+      parts: [{ text: "What should I do?" }],
+    },
   }
-  const nextQuestion = "Which file should I use?"
+  const nextQuestion = question.startsWith("repeated") ? "What should I do?" : "Which file should I use?"
   const artifact = { artifactId: "next-question", parts: [{ text: nextQuestion }] }
   const nextStatus = {
     ...inputRequired,
-    message: { ...inputRequired.message, messageId: "next-question", parts: [{ text: nextQuestion }] },
+    timestamp: "2026-01-01T00:00:01Z",
+    message: {
+      ...inputRequired.message,
+      messageId: repeatedTimestamp ? undefined : "next-question",
+      parts: [{ text: nextQuestion }],
+    },
   }
-  const echoedInput = { ...inputRequired, timestamp: "2026-01-01T00:00:00Z" }
+  const echoedInput = repeatedTimestamp ? inputRequired : { ...inputRequired, timestamp: nextStatus.timestamp }
   const working = { state: "TASK_STATE_WORKING" }
   const completed = {
     state: "TASK_STATE_COMPLETED",
@@ -268,6 +281,8 @@ test.each([
           return Response.json(
             envelope(followupPolls++ === 0 ? { ...task, artifacts: [artifact] } : { ...task, status: completed }),
           )
+        if (sent.length === 2 && repeatedTimestamp)
+          return Response.json(envelope({ ...task, status: followupPolls++ === 0 ? nextStatus : completed }))
         const next = !streaming && sent.length === 2 ? [echoedInput, working][followupPolls++] : undefined
         const status = sent.length === 2 ? (next ?? completed) : task.status
         return Response.json(envelope({ ...task, status }))
@@ -278,9 +293,11 @@ test.each([
         sent.length === 2
           ? question === "artifact"
             ? [{ artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact } }]
-            : (question === "message" ? [nextStatus] : [working, completed]).map((status) => ({
-                statusUpdate: { taskId: task.id, contextId: task.contextId, status },
-              }))
+            : (question === "message" || question === "repeated-message" ? [nextStatus] : [working, completed]).map(
+                (status) => ({
+                  statusUpdate: { taskId: task.id, contextId: task.contextId, status },
+                }),
+              )
           : []
       return new Response(
         [...events, ...updates].map((event) => `data: ${JSON.stringify(envelope(event))}\n\n`).join(""),

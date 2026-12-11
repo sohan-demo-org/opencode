@@ -32,6 +32,7 @@ const Continuation = Schema.Struct({
   url: Schema.String,
   contextId: Schema.String,
   taskId: Schema.String,
+  inputIdentity: Schema.optional(Schema.String),
 })
 const decodeContinuation = Schema.decodeUnknownOption(Continuation)
 
@@ -98,10 +99,20 @@ export const Plugin = {
                   const saved = decodeContinuation(part.state.metadata?.a2a)
                   return saved._tag === "Some" && saved.value.url === url ? [saved.value] : []
                 })[0]
-              const output = yield* Effect.tryPromise((signal) =>
+              const { output, inputIdentity } = yield* Effect.tryPromise((signal) =>
                 delegate(url, input.message, previous, input.timeoutMs ?? maxWaitMs, signal),
               )
-              return { output, metadata: { a2a: { url, contextId: output.contextId, taskId: output.taskId } } }
+              return {
+                output,
+                metadata: {
+                  a2a: {
+                    url,
+                    contextId: output.contextId,
+                    taskId: output.taskId,
+                    ...(inputIdentity === undefined ? {} : { inputIdentity }),
+                  },
+                },
+              }
             }).pipe(Effect.mapError(toolFailure("A2A delegation failed"))),
         }),
       )
@@ -176,17 +187,14 @@ async function delegate(
     tenant: "",
   }
   let latest: Task | undefined
-  let answered = state === TaskState.TASK_STATE_INPUT_REQUIRED ? task : undefined
+  let answered = state === TaskState.TASK_STATE_INPUT_REQUIRED ? previous?.inputIdentity : undefined
   const shouldWait = (snapshot: Task) => {
-    const previousInput = answered
     if (
-      previousInput &&
-      snapshot.id === previousInput.id &&
+      answered &&
+      snapshot.id === task?.id &&
       snapshot.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED &&
-      isDeepStrictEqual(snapshot.status.message, previousInput.status?.message) &&
-      snapshot.artifacts.every((artifact) =>
-        previousInput.artifacts.some((previous) => isDeepStrictEqual(artifact, previous)),
-      )
+      inputIdentity(snapshot.status) === answered &&
+      snapshot.artifacts.every((artifact) => task.artifacts.some((previous) => isDeepStrictEqual(artifact, previous)))
     )
       return true
     answered = undefined
@@ -196,7 +204,8 @@ async function delegate(
     if (card.capabilities?.streaming) {
       for await (const { payload } of client.sendMessageStream(request, options)) {
         if (!payload) continue
-        if (payload.$case === "message") return messageOutput(payload.value, previous?.contextId)
+        if (payload.$case === "message")
+          return { output: messageOutput(payload.value, previous?.contextId), inputIdentity: undefined }
         if (payload.$case === "task") latest = payload.value
         if (latest && payload.$case === "statusUpdate") latest = { ...latest, status: payload.value.status }
         if (latest && payload.$case === "artifactUpdate" && payload.value.artifact) {
@@ -216,7 +225,7 @@ async function delegate(
       if (!latest) throw new Error("The A2A stream returned no task or message")
     } else {
       const result = await client.sendMessage(request, options)
-      if ("messageId" in result) return messageOutput(result, previous?.contextId)
+      if ("messageId" in result) return { output: messageOutput(result, previous?.contextId), inputIdentity: undefined }
       latest = result
     }
     while (shouldWait(latest)) {
@@ -227,6 +236,11 @@ async function delegate(
     if (!latest || !timeout.aborted || signal.aborted) throw error
   }
   return taskOutput(latest)
+}
+
+function inputIdentity(status: Task["status"]) {
+  if (status?.message?.messageId) return `message:${status.message.messageId}`
+  if (status?.timestamp) return `timestamp:${status.timestamp}`
 }
 
 function isRunning(task: Task) {
@@ -248,12 +262,16 @@ function messageOutput(message: Message, contextId?: string) {
 
 function taskOutput(result: Task) {
   return {
-    contextId: result.contextId,
-    taskId: result.id,
-    state: TaskState[result.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED],
-    text: outputText([
-      ...result.artifacts.flatMap((artifact) => artifact.parts),
-      ...(result.status?.message?.parts ?? []),
-    ]),
+    output: {
+      contextId: result.contextId,
+      taskId: result.id,
+      state: TaskState[result.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED],
+      text: outputText([
+        ...result.artifacts.flatMap((artifact) => artifact.parts),
+        ...(result.status?.message?.parts ?? []),
+      ]),
+    },
+    inputIdentity:
+      result.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED ? inputIdentity(result.status) : undefined,
   }
 }
