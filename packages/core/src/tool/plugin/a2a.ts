@@ -10,6 +10,7 @@ import {
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { toolFailure } from "../runtime.js"
@@ -32,6 +33,7 @@ const Output = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.a2a",
   effect: Effect.fn("A2ATool.Plugin")(function* (ctx: Context) {
+    if (!(yield* Flag.enabled("a2a"))) return
     const config = yield* Config.Service
     const permission = yield* Permission.Service
     const sessions = yield* Session.Service

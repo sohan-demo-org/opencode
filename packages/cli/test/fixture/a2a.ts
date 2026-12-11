@@ -7,18 +7,56 @@ export const codingResult = "Created hello.py with the greet function."
 export const codingFile = 'def greet():\n    return "hello from A2A"\n'
 
 type ChatMessage = { role: string; content: unknown }
+type ChatRequest = { messages: ChatMessage[]; tools?: unknown[] }
 
 export function startProvider(
-  respond: (messages: ChatMessage[], request: Request) => Promise<Response> | Response = codingResponse,
+  respond: (messages: ChatMessage[], request: ChatRequest) => Promise<Response> | Response = codingResponse,
 ) {
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 })
-      const body = (await request.json()) as { messages: ChatMessage[] }
-      return respond(body.messages, request)
+      const body = (await request.json()) as ChatRequest
+      return respond(body.messages, body)
     },
+  })
+}
+
+export function spawnA2ACli(
+  args: readonly string[],
+  directory: string,
+  provider: ReturnType<typeof startProvider>,
+  options: { remote?: string; enabled?: boolean; stderr?: "pipe" | "inherit"; signal?: AbortSignal } = {},
+) {
+  return Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../../src/index.ts"), ...args], {
+    cwd: directory,
+    env: isolatedEnv(directory, {
+      BUN_OPTIONS: `--preload=${fileURLToPath(import.meta.resolve("@opentui/solid/preload"))}`,
+      OPENCODE_PRINT_LOGS: "1",
+      OPENCODE_FLAGS: "-full_codemode",
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        experimental: { a2a: options.enabled ?? true },
+        model: "fixture/chat",
+        providers: {
+          fixture: {
+            name: "A2A fixture",
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { apiKey: "test", baseURL: new URL("/v1", provider.url).href },
+            models: { chat: { capabilities: { tools: true } } },
+          },
+        },
+        permissions: [
+          { action: "edit", resource: "*", effect: "allow" },
+          { action: "a2a_delegate", resource: "*", effect: "allow" },
+        ],
+        ...(options.remote ? { a2a: { remote: { url: options.remote } } } : {}),
+      }),
+    }),
+    stdout: "pipe",
+    stderr: options.stderr ?? "inherit",
+    stdin: "ignore",
+    signal: options.signal,
   })
 }
 
@@ -27,35 +65,7 @@ export async function startAgent(
   provider: ReturnType<typeof startProvider>,
   options: { port?: number; remote?: string } = {},
 ) {
-  const child = Bun.spawn(
-    [process.execPath, path.resolve(import.meta.dir, "../../src/index.ts"), "a2a", "--port", String(options.port ?? 0)],
-    {
-      cwd: directory,
-      env: isolatedEnv(directory, {
-        BUN_OPTIONS: `--preload=${fileURLToPath(import.meta.resolve("@opentui/solid/preload"))}`,
-        OPENCODE_PRINT_LOGS: "1",
-        OPENCODE_FLAGS: "-full_codemode",
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({
-          model: "fixture/chat",
-          providers: {
-            fixture: {
-              name: "A2A fixture",
-              package: "@opencode/ai/providers/openai-compatible",
-              settings: { apiKey: "test", baseURL: new URL("/v1", provider.url).href },
-              models: { chat: { capabilities: { tools: true } } },
-            },
-          },
-          permissions: [
-            { action: "edit", resource: "*", effect: "allow" },
-            { action: "a2a_delegate", resource: "*", effect: "allow" },
-          ],
-          ...(options.remote ? { a2a: { remote: { url: options.remote } } } : {}),
-        }),
-      }),
-      stdout: "pipe",
-      stderr: "inherit",
-    },
-  )
+  const child = spawnA2ACli(["a2a", "--port", String(options.port ?? 0)], directory, provider, options)
   try {
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
       const url = chunk.match(/A2A listening on (http:\/\/127\.0\.0\.1:\d+\/)/)?.[1]

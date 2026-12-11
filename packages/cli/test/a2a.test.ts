@@ -2,7 +2,7 @@ import { Role, TaskState } from "@a2a-js/sdk"
 import { ClientFactory } from "@a2a-js/sdk/client"
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { codingFile, codingResult, codingTask, completion, startAgent, startProvider } from "./fixture/a2a"
+import { codingFile, codingResult, codingTask, completion, spawnA2ACli, startAgent, startProvider } from "./fixture/a2a"
 import { tmpdir } from "./fixture/tmpdir"
 
 const message = (text: string, links?: { contextId?: string; taskId?: string }) => ({
@@ -93,6 +93,17 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
 
   const missing = await (await rpc(agent.url, "GetTask", { id: "missing" })).json()
   expect(missing.error.code).toBe(-32001)
+  for (const part of [
+    { raw: "aGVsbG8=", mediaType: "text/plain", filename: "input.txt" },
+    { url: "https://example.com/input.txt", mediaType: "text/plain" },
+    { data: { test: true }, mediaType: "application/json" },
+    { text: "{}", mediaType: "application/json" },
+  ]) {
+    const unsupported = await (
+      await rpc(agent.url, "SendMessage", { message: { ...message(""), parts: [part] } })
+    ).json()
+    expect(unsupported.error.code).toBe(-32005)
+  }
   const pending = await (
     await rpc(agent.url, "SendMessage", {
       message: message("wait for cancellation"),
@@ -170,3 +181,48 @@ test("delegates from the model tool and reuses an open task, then continues its 
   expect(sent[2].contextId).toBe("remote-context")
   expect(sent[2].taskId).toBeFalsy()
 })
+
+test("the disabled A2A command exits without starting a listener", async () => {
+  await using directory = await tmpdir()
+  using provider = startProvider()
+  const { err, out, code } = await runDisabledCli(["a2a", "--port", "0"], directory.path, provider)
+  expect(err + out).toContain("A2A is disabled.")
+  expect(out).not.toContain("A2A listening")
+  expect(code).toBe(1)
+})
+
+test("the disabled flag keeps a configured remote agent out of the model's tools", async () => {
+  await using directory = await tmpdir()
+  const toolLists: unknown[][] = []
+  using provider = startProvider((_messages, request) => {
+    if (request.tools?.length) toolLists.push(request.tools)
+    return completion("Local model response")
+  })
+  const { out, code } = await runDisabledCli(["run", "--standalone", "List available tools"], directory.path, provider)
+  expect(out).toContain("Local model response")
+  expect(code).toBe(0)
+  expect(toolLists.length).toBeGreaterThan(0)
+  expect(toolLists.flat()).not.toContainEqual(
+    expect.objectContaining({ function: expect.objectContaining({ name: "a2a_delegate" }) }),
+  )
+})
+
+async function runDisabledCli(args: string[], directory: string, provider: ReturnType<typeof startProvider>) {
+  const child = spawnA2ACli(args, directory, provider, {
+    enabled: false,
+    remote: provider.url.href,
+    stderr: "pipe",
+    signal: AbortSignal.timeout(25_000),
+  })
+  try {
+    const [err, out, code] = await Promise.all([
+      new Response(child.stderr).text(),
+      new Response(child.stdout).text(),
+      child.exited,
+    ])
+    return { err, out, code }
+  } finally {
+    child.kill()
+    await child.exited
+  }
+}

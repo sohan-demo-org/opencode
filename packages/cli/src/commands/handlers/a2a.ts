@@ -35,6 +35,13 @@ export default Runtime.handler(
     const endpoint = yield* Standalone.start()
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch })
     const directory = process.cwd()
+    const flags = yield* Effect.tryPromise((signal) =>
+      client.experimental.flag.get({ location: { directory } }, { signal }),
+    )
+    if (!flags.data.a2a)
+      return yield* Effect.fail(
+        new Error("A2A is disabled. Enable it with OPENCODE_FLAGS=a2a or experimental.a2a: true."),
+      )
     yield* waitForPlugins(client, directory)
     const executor = makeExecutor(client, directory)
     const app = express()
@@ -114,8 +121,14 @@ class TextRequestHandler extends DefaultRequestHandler {
 }
 
 function assertTextRequest(params: SendMessageRequest) {
-  if (params.message?.parts.some((part) => part.content?.$case !== "text"))
-    throw new ContentTypeNotSupportedError("OpenCode accepts text parts only")
+  if (
+    params.message?.parts.some(
+      (part) =>
+        part.content?.$case !== "text" ||
+        (part.mediaType && part.mediaType.split(";")[0].trim().toLowerCase() !== "text/plain"),
+    )
+  )
+    throw new ContentTypeNotSupportedError("OpenCode accepts text/plain parts only")
   if (
     params.configuration?.acceptedOutputModes.length &&
     !params.configuration.acceptedOutputModes.some((mode) => ["text/plain", "text/*", "*/*"].includes(mode))

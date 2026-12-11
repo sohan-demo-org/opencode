@@ -3,9 +3,11 @@
 Start the agent from the project you want it to work in:
 
 ```sh
-opencode a2a --port 4097
+OPENCODE_FLAGS=a2a opencode a2a --port 4097
 curl http://127.0.0.1:4097/.well-known/agent-card.json
 ```
+
+The `a2a` flag gates both the listener and delegation tool. It's enabled by default in local and dev builds; releases can enable it with `OPENCODE_FLAGS=a2a` or `"experimental": { "a2a": true }` in `opencode.json`.
 
 The listener binds to IPv4 loopback and trusts local processes. It accepts text over JSON-RPC 2.0 and supports blocking and immediate sends, SSE streams, task lookup, and cancellation. OpenCode uses the project's model and permission configuration; it rejects requests for interactive tool approval. To connect from another machine, put an authenticated TLS proxy in front, forward a loopback `Host` header, and advertise the proxy's RPC URL with `--url`. Do not expose it without authentication.
 
@@ -39,4 +41,12 @@ bun run test/fixture/a2a.ts "$workspace" 4097
 uv run --script test/fixture/a2a-client.py http://127.0.0.1:4097 "$workspace"
 ```
 
-The same fixture can be targeted by the [A2A TCK](https://github.com/a2aproject/a2a-tck) with `uv run ./run_tck.py --sut-host http://127.0.0.1:4097 --transport jsonrpc`. Its generated-SUT scenarios for exact artifact content, non-text artifacts, and taskless Message responses are not all behaviors of this text-only coding agent.
+The same fixture can be targeted by the [A2A TCK](https://github.com/a2aproject/a2a-tck) with `uv run ./run_tck.py --sut-host http://127.0.0.1:4097 --transport jsonrpc`. The following cases exercise scripted [TCK scenarios](https://github.com/a2aproject/a2a-tck/blob/5e6f37c2d38eb3d7684686243c34d365c83df49b/scenarios/core_operations.feature), not additional requirements on OpenCode:
+
+| TCK case | [A2A v1.0.0](https://github.com/a2aproject/A2A/blob/v1.0.0/docs/specification.md) verdict |
+| --- | --- |
+| Text artifact | §§4.1.6–4.1.7 require an artifact ID and parts with one content variant each, not the literal text `Generated text content`. |
+| File artifact | A raw-byte part is allowed, not required (§4.1.6); the test expects a scripted `output.txt`. |
+| File URL artifact | A URL reference is an optional part representation (§4.1.6); the test expects a scripted file URL and filename. |
+| Data artifact | A structured data part is allowed, not required (§4.1.6); the test expects a scripted JSON value. |
+| Direct Message | A direct Message is optional; §3.1.1 allows a Task response instead. §4.1.4 applies when a Message is sent. |
