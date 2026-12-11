@@ -107,6 +107,9 @@ type Themes = {
   unlock(): void
   setMode(mode?: "dark" | "light", persist?: boolean): boolean
   set(theme: string): boolean
+  favorites: Accessor<readonly string[]>
+  isFavorite(theme: string): boolean
+  toggleFavorite(theme: string): void
   afterPaint(): void
   onError(handler: ThemeErrorHandler): () => void
   readonly ready: boolean
@@ -137,6 +140,17 @@ const themeContext = createSimpleContext({
     const config = configState.data
     const themes = props.source
     const cache = useStorageOptional()?.store<{ colors?: TerminalColors }>("system-theme", { initial: {} })
+    const favoriteStore = useStorageOptional()?.store<{ favorites: string[] }>("theme-favorites", {
+      initial: { favorites: [] },
+    })
+    const [favorites, setFavorites] = createSignal<string[]>(
+      Array.isArray(favoriteStore?.[0].favorites) ? [...favoriteStore[0].favorites] : [],
+    )
+    createEffect(() => {
+      if (!favoriteStore) return
+      const stored = favoriteStore[0].favorites
+      setFavorites(Array.isArray(stored) ? [...stored] : [])
+    })
 
     setStore(
       produce((draft) => {
@@ -367,6 +381,20 @@ const themeContext = createSimpleContext({
           })
           .catch(() => {})
         return true
+      },
+      favorites,
+      isFavorite(requested: string) {
+        return favorites().includes(alias(requested))
+      },
+      toggleFavorite(requested: string) {
+        const name = alias(requested)
+        const exists = favorites().includes(name)
+        if (!exists && !has(name)) return
+        setFavorites(exists ? favorites().filter((item) => item !== name) : [name, ...favorites()])
+        void favoriteStore?.[1]((draft) => {
+          const list = Array.isArray(draft.favorites) ? draft.favorites : []
+          draft.favorites = list.includes(name) ? list.filter((item) => item !== name) : [name, ...list]
+        }).catch(() => {})
       },
       afterPaint,
       onError: themeErrors.onError,

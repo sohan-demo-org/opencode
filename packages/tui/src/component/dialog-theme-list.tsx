@@ -1,17 +1,41 @@
-import { DialogSelect, type DialogSelectRef } from "../ui/dialog-select"
+import { DialogSelect, type DialogSelectOption, type DialogSelectRef } from "../ui/dialog-select"
 import { useThemes } from "../context/theme"
 import { useDialog } from "../ui/dialog"
-import { onCleanup } from "solid-js"
+import { createMemo, onCleanup } from "solid-js"
+import { FavoriteMarker } from "./model-options"
 
 /** `onClose` returns to the caller, e.g. Settings, instead of closing every dialog. */
 export function DialogThemeList(props: { onClose?: () => void }) {
   const themes = useThemes()
-  const options = Object.keys(themes.all())
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
-    .map((value) => ({
-      title: value,
-      value: value,
-    }))
+  const options = createMemo<DialogSelectOption<string>[]>(() => {
+    const names = Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+    const favoriteSet = new Set(themes.favorites())
+    const pinned = names.filter((name) => favoriteSet.has(name))
+    const remaining = names.filter((name) => !favoriteSet.has(name))
+
+    if (pinned.length === 0) {
+      return names.map((value) => ({
+        title: value,
+        value,
+      }))
+    }
+
+    return [
+      ...pinned.map((value) => ({
+        title: value,
+        value,
+        category: "Favorites",
+        footer: <FavoriteMarker />,
+        searchFooter: <FavoriteMarker />,
+      })),
+      ...remaining.map((value) => ({
+        title: value,
+        value,
+        category: "Themes",
+        searchFooter: "",
+      })),
+    ]
+  })
   const dialog = useDialog()
   let confirmed = false
   let ref: DialogSelectRef<string>
@@ -26,7 +50,9 @@ export function DialogThemeList(props: { onClose?: () => void }) {
       title="Themes"
       searchInTitle
       titlePlaceholder="Search themes"
-      options={options}
+      options={options()}
+      flat={true}
+      preserveSelection
       current={initial}
       onCancel={props.onClose}
       onMove={(opt) => {
@@ -38,6 +64,15 @@ export function DialogThemeList(props: { onClose?: () => void }) {
         if (props.onClose) return props.onClose()
         dialog.clear()
       }}
+      actions={[
+        {
+          command: "theme.dialog.favorite",
+          title: (option) => (option && themes.isFavorite(option.value) ? "unfavorite" : "favorite"),
+          onTrigger: (option) => {
+            themes.toggleFavorite(option.value)
+          },
+        },
+      ]}
       ref={(r) => {
         ref = r
       }}
