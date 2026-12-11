@@ -1,20 +1,21 @@
 import { EnvSecret } from "@opencode/core/env-secret"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Flag } from "@opencode/core/flag"
+import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { AbsolutePath } from "@opencode/core/schema"
 import { ForbiddenError, InvalidRequestError } from "@opencode/protocol/errors"
 import type { ListQuery, RemoveQuery } from "@opencode/protocol/groups/env-secret"
 import { Effect } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
-import { requestRef } from "../location"
 
 /** `secret.*` in the `server.experimental` group. Requires `experimental.env_secrets`. */
 export const makeEnvSecret = Effect.gen(function* () {
   const secrets = yield* EnvSecret.Service
   const locations = yield* LocationServiceMap.Service
 
-  const requireEnabled = (request: HttpServerRequest.HttpServerRequest) =>
+  const requireEnabled = Effect.suspend(() =>
     Effect.gen(function* () {
       const flags = yield* Flag.Service
       if (yield* flags.enabled("env_secrets")) return
@@ -22,9 +23,12 @@ export const makeEnvSecret = Effect.gen(function* () {
         message: "Environment secrets are disabled; enable experimental.env_secrets.",
       })
     }).pipe(
-      Effect.provide(locations.get(requestRef(request))),
+      // Environment secrets are global, so read `experimental.env_secrets` from the server's default Location rather
+      // than a caller-supplied directory header or query parameter.
+      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(process.cwd()) }))),
       Effect.catchIf((error) => error instanceof FileSystem.DirectoryNotFoundError, Effect.die),
-    )
+    ),
+  )
 
   const mapInvalid = <A>(effect: Effect.Effect<A, EnvSecret.InvalidError>) =>
     effect.pipe(
@@ -40,8 +44,11 @@ export const makeEnvSecret = Effect.gen(function* () {
     )
 
   return {
-    list: Effect.fn("EnvSecretHandler.list")(function* (query: ListQuery, request: HttpServerRequest.HttpServerRequest) {
-      yield* requireEnabled(request)
+    list: Effect.fn("EnvSecretHandler.list")(function* (
+      query: ListQuery,
+      _request: HttpServerRequest.HttpServerRequest,
+    ) {
+      yield* requireEnabled
       return {
         data: yield* secrets.list({
           ...(query.projectID === undefined ? {} : { projectID: query.projectID }),
@@ -51,18 +58,18 @@ export const makeEnvSecret = Effect.gen(function* () {
     }),
     set: Effect.fn("EnvSecretHandler.set")(function* (
       payload: EnvSecret.SetInput,
-      request: HttpServerRequest.HttpServerRequest,
+      _request: HttpServerRequest.HttpServerRequest,
     ) {
-      yield* requireEnabled(request)
+      yield* requireEnabled
       return {
         data: yield* secrets.set(payload).pipe(mapInvalid),
       }
     }),
     remove: Effect.fn("EnvSecretHandler.remove")(function* (
       query: RemoveQuery,
-      request: HttpServerRequest.HttpServerRequest,
+      _request: HttpServerRequest.HttpServerRequest,
     ) {
-      yield* requireEnabled(request)
+      yield* requireEnabled
       yield* secrets
         .remove({
           name: query.name,
