@@ -21318,6 +21318,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "shell_dry_run": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

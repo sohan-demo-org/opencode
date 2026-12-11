@@ -156,8 +156,11 @@ function shellRun(props: ToolProps) {
   return { state, view, follow }
 }
 
-// How a command ended, where it did not succeed.
+// How a command ended, where it did not succeed, or when it ran in dry-run mode.
 function shellOutcome(metadata: ToolProps["metadata"], i18n: UiI18n) {
+  if (metadata.dryRun === true)
+    return { tone: "neutral" as const, label: i18n.t("ui.timeline.shell.dryRun") }
+
   if (metadata.interrupted === true || metadata.status === "killed")
     return { tone: "neutral" as const, label: i18n.t("ui.timeline.shell.stopped") }
 

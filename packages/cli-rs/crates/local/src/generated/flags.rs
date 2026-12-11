@@ -26,6 +26,7 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "sidebar_multi_select",
     "env_secrets",
+    "shell_dry_run",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
@@ -33,6 +34,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "env_secrets",
     "model_speeds",
+    "shell_dry_run",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

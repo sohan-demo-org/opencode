@@ -732,6 +732,23 @@ export const create = (options: {
           ? Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
           : Effect.void
       }
+      const recordMetadata = (key: string, input: unknown, rawMetadata: Metadata | undefined) => {
+        const metadata = rowMetadata(rawMetadata)
+        if (metadata === undefined) return Effect.void
+        return record((items) => {
+          const row = keys.get(key)
+          if (row === undefined || row >= items.length) return
+          // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
+          // row's capped copy. Both count toward the rows' budget, since every update resends them; past
+          // it, the row keeps no metadata.
+          const args = displayInput(input)
+          const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
+          if (shown.chars + size > ROW_BUDGET_CHARS) return
+          shown.chars += size
+          const entry = { ...items[row], metadata }
+          items[row] = args === undefined ? entry : { ...entry, input: args }
+        })
+      }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
@@ -788,21 +805,7 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
-                const metadata = rowMetadata(executed.metadata)
-                if (metadata !== undefined)
-                  yield* record((items) => {
-                    const row = keys.get(key)
-                    if (row === undefined || row >= items.length) return
-                    // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
-                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
-                    // it, the row keeps no metadata.
-                    const args = displayInput(input)
-                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
-                    if (shown.chars + size > ROW_BUDGET_CHARS) return
-                    shown.chars += size
-                    const entry = { ...items[row], metadata }
-                    items[row] = args === undefined ? entry : { ...entry, input: args }
-                  })
+                yield* recordMetadata(key, input, executed.metadata)
                 return resultValue(executed)
               }),
             durable:
@@ -841,6 +844,7 @@ export const create = (options: {
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
+                yield* recordMetadata(call.key, settled.input, settled.result.metadata)
               }),
             ),
           }),
