@@ -4,7 +4,7 @@ import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
-import { ConflictError } from "@opencode/protocol/errors"
+import { ConflictError, InvalidRequestError } from "@opencode/protocol/errors"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -29,13 +29,23 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
       .handle(
         "credential.create",
         Effect.fnUntraced(function* (ctx) {
+          if (ctx.payload.integrationID.trim() === "")
+            return yield* new InvalidRequestError({
+              message: "Integration ID must not be empty",
+              field: "integrationID",
+            })
+          if (ctx.payload.id !== undefined && ctx.payload.id.trim() === "")
+            return yield* new InvalidRequestError({
+              message: "Credential ID must not be empty",
+              field: "id",
+            })
           yield* requireConnectable(ctx.payload.integrationID).pipe(
             Effect.provide(services),
             // The global config directory always exists.
             Effect.catchIf((error) => error instanceof FileSystem.DirectoryNotFoundError, Effect.die),
           )
           const credential = yield* Credential.Service
-          if (ctx.payload.id && (yield* credential.get(ctx.payload.id)))
+          if (ctx.payload.id !== undefined && (yield* credential.get(ctx.payload.id)))
             return yield* new ConflictError({
               resource: ctx.payload.id,
               message: `Credential already exists: ${ctx.payload.id}`,

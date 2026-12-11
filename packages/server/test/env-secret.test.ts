@@ -107,3 +107,52 @@ it.live("gates env secrets behind experimental.env_secrets and supports write-on
     })
   }),
 )
+
+it.live("reads experimental.env_secrets from the server default location and ignores caller-supplied directories", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-secret-flag-")).path
+    const global = path.join(dir, "global")
+    const untrusted = path.join(dir, "untrusted")
+    const missing = path.join(dir, "does-not-exist")
+    yield* Effect.promise(() =>
+      Promise.all([
+        fs.mkdir(global, { recursive: true }),
+        fs.mkdir(untrusted, { recursive: true }).then(() =>
+          fs.writeFile(path.join(untrusted, "opencode.json"), JSON.stringify({ experimental: { env_secrets: true } })),
+        ),
+      ]),
+    )
+
+    const handler = yield* ServerFetch.make({
+      app: { version: "1.0.0", channel: "latest" },
+      database: { path: ":memory:" },
+      config: { directory: global, project: true, claude: false },
+      models: { fetch: false },
+      fs: { filewatcher: false },
+    })
+
+    yield* Effect.promise(async () => {
+      // A caller-supplied directory with experimental.env_secrets: true cannot bypass the disabled global flag.
+      const byQuery = await handler(
+        new Request(`http://opencode.local/api/experimental/secret?location[directory]=${encodeURIComponent(untrusted)}`),
+      )
+      expect(byQuery.status).toBe(403)
+      expect(await byQuery.json()).toMatchObject({ _tag: "ForbiddenError" })
+
+      const byHeader = await handler(
+        new Request("http://opencode.local/api/experimental/secret", {
+          headers: { "x-opencode-directory": encodeURIComponent(untrusted) },
+        }),
+      )
+      expect(byHeader.status).toBe(403)
+      expect(await byHeader.json()).toMatchObject({ _tag: "ForbiddenError" })
+
+      // A nonexistent caller-supplied directory must not cause a 500 defect.
+      const nonexistent = await handler(
+        new Request(`http://opencode.local/api/experimental/secret?location[directory]=${encodeURIComponent(missing)}`),
+      )
+      expect(nonexistent.status).toBe(403)
+      expect(await nonexistent.json()).toMatchObject({ _tag: "ForbiddenError" })
+    })
+  }),
+)
