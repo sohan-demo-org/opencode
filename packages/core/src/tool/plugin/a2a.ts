@@ -58,7 +58,10 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const url = agents[input.agent].url
+              const configured = Config.latest(yield* config.entries(), "a2a")
+              const agent = configured && Object.hasOwn(configured, input.agent) ? configured[input.agent] : undefined
+              if (!agent) return yield* Effect.fail(new Error(`A2A agent "${input.agent}" is no longer configured`))
+              const url = agent.url
               yield* permission.assert({
                 action: name,
                 resources: [url],
