@@ -18,7 +18,7 @@ import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 export const AUTH_TOKEN_QUERY = "auth_token"
-const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
+export const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
 
 function emptyCredential() {
   return { username: "", password: Redacted.make("") }
@@ -56,7 +56,11 @@ export function singleSearchParam(
 function credentialFromRequest(request: HttpServerRequest.HttpServerRequest) {
   const token = queryParam(request.url, AUTH_TOKEN_QUERY)
   if (token) return decodeCredential(token)
-  const match = /^Basic\s+(.+)$/i.exec(request.headers.authorization ?? "")
+  return basicCredential(request.headers.authorization)
+}
+
+export function basicCredential(header: string | undefined) {
+  const match = /^Basic\s+(.+)$/i.exec(header ?? "")
   if (match) return decodeCredential(match[1])
   return Effect.succeed(emptyCredential())
 }

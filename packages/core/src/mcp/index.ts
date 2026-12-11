@@ -170,8 +170,7 @@ const STARTUP_GRACE_MS = 2_000
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
 
-// MCP elicitations are Location-scoped, not Session-scoped: the server cannot attribute them to a
-// persisted session row, so their forms are owned by this opaque sentinel session identifier.
+// Unattributed elicitations are Location-scoped, for example legacy server-initiated requests.
 const GLOBAL_ELICITATION_SESSION_ID = "global"
 const URL_ELICITATION_FIELD_KEY = "elicitation"
 
@@ -821,12 +820,10 @@ export const layer = (options?: Options) =>
       })
 
       const elicitation: McpClient.ElicitationHandler = {
-        create: (input: {
-          readonly server: string
-          readonly params: McpClient.ElicitationParams
-          readonly signal: AbortSignal
-        }) =>
+        create: (input) =>
           Effect.gen(function* () {
+            if (!input.sessionID && process.env.OPENCODE_A2A_SERVER === "1") return { action: "cancel" as const }
+            const sessionID = input.sessionID ?? GLOBAL_ELICITATION_SESSION_ID
             if (input.params.mode === "url") {
               const formID = Form.ID.create()
               // Legacy only: 2026-07-28 has no elicitationId and no completion notification, so the form
@@ -837,7 +834,7 @@ export const layer = (options?: Options) =>
               return yield* forms
                 .ask({
                   id: formID,
-                  sessionID: GLOBAL_ELICITATION_SESSION_ID,
+                  sessionID,
                   title: `${input.server} is requesting input`,
                   metadata: {
                     kind: "mcp-elicitation",
@@ -864,7 +861,7 @@ export const layer = (options?: Options) =>
             if (!field) return { action: "accept" as const, content: {} }
             return yield* forms
               .ask({
-                sessionID: GLOBAL_ELICITATION_SESSION_ID,
+                sessionID,
                 title: `${input.server} is requesting input`,
                 metadata: { kind: "mcp-elicitation", server: input.server, message: params.message },
                 fields: [field, ...fields],

@@ -112,6 +112,7 @@ const Handlers = Runtime.handlers(Commands, {
     set: () => import("./commands/handlers/service/set"),
     unset: () => import("./commands/handlers/service/unset"),
   },
+  a2a: () => import("./commands/handlers/a2a"),
   serve: () => import("./commands/handlers/serve"),
 })
 
