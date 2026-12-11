@@ -122,9 +122,9 @@ class TextRequestHandler extends DefaultRequestHandler {
     return super.sendMessage(params, context)
   }
 
-  override async *sendMessageStream(params: SendMessageRequest, context: ServerCallContext) {
+  override sendMessageStream(params: SendMessageRequest, context: ServerCallContext) {
     this.validateMessage(params)
-    yield* super.sendMessageStream(params, context)
+    return super.sendMessageStream(params, context)
   }
 
   private validateMessage(params: SendMessageRequest) {

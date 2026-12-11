@@ -14,11 +14,11 @@ const message = (text: string, links?: { contextId?: string; taskId?: string }) 
   ...links,
 })
 
-const rpc = (url: string, method: string, params: object) =>
+const rpc = (url: string, method: string, params: object, id = 1) =>
   fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", "a2a-version": "1.0" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   })
 
 test("the official A2A client sends a coding task and receives its result", async () => {
@@ -119,6 +119,13 @@ test("serves v1.0 discovery, streaming, context follow-ups, lookup and cancellat
       await rpc(agent.url, "SendMessage", { message: message("Follow up while working", { taskId: id }) })
     ).json()
     expect(followup.error.code).toBe(-32004)
+    const streamingFollowup = await rpc(
+      agent.url,
+      "SendStreamingMessage",
+      { message: message("Stream follow-up while working", { taskId: id }) },
+      0,
+    )
+    expect(await streamingFollowup.json()).toMatchObject({ id: 0, error: { code: -32004 } })
     const original = await (await rpc(agent.url, "GetTask", { id })).json()
     expect(original.result.status.state).toBe("TASK_STATE_WORKING")
     const canceled = await (await rpc(agent.url, "CancelTask", { id })).json()
