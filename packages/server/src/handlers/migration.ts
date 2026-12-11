@@ -7,7 +7,10 @@ export const MigrationHandler = HttpApiBuilder.group(Api, "server.migration", (h
   handlers.handle(
     "migration.v1.status",
     Effect.fnUntraced(function* () {
-      return yield* V1Migration.status()
+      const status = yield* V1Migration.status()
+      if (status.status === "error")
+        return { status: "error" as const, error: "V1 migration failed. Check server logs for details." }
+      return status
     }),
   ),
 )

@@ -50,6 +50,13 @@ it.live(
       expect(relative.status).toBe(400)
       expect(yield* Effect.promise(() => relative.json())).toMatchObject({ _tag: "InvalidRequestError" })
 
+      const nullByte = yield* api.dump(undefined, `${root.path}\0injected`)
+      expect(nullByte.status).toBe(400)
+      expect(yield* Effect.promise(() => nullByte.json())).toMatchObject({
+        _tag: "InvalidRequestError",
+        field: "directory",
+      })
+
       const responses = yield* Effect.all([api.dump(), api.dump()], { concurrency: "unbounded" })
       expect(responses.map((response) => response.status)).toEqual([200, 200])
       const results = yield* Effect.promise(() =>
