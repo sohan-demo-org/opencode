@@ -166,9 +166,21 @@ test("concurrent A2A contexts settle their own MCP input forms", async () => {
   )
 })
 
-test("delegates from the model tool and keeps context after a task completes or expires", async () => {
+test.each(["streaming", "polling"])("keeps context across remote task states (%s)", async (mode) => {
   await using directory = await tmpdir()
+  const streaming = mode === "streaming"
   const sent: { contextId?: string; taskId?: string }[] = []
+  const received: unknown[] = []
+  const inputRequired = {
+    state: "TASK_STATE_INPUT_REQUIRED",
+    message: { role: "ROLE_AGENT", messageId: "question", parts: [{ text: "What should I do?" }] },
+  }
+  const working = { state: "TASK_STATE_WORKING" }
+  const completed = {
+    state: "TASK_STATE_COMPLETED",
+    message: { role: "ROLE_AGENT", messageId: "result", parts: [{ text: "I used your answer." }] },
+  }
+  let followupPolls = 0
   using remote = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -179,35 +191,54 @@ test("delegates from the model tool and keeps context after a task completes or 
           description: "Remote agent",
           version: "1.0.0",
           supportedInterfaces: [{ url: server.url.href, protocolVersion: "1.0", protocolBinding: "JSONRPC" }],
-          capabilities: {},
+          capabilities: { streaming },
           defaultInputModes: ["text/plain"],
           defaultOutputModes: ["text/plain"],
           skills: [],
         })
       }
-      const body = (await request.json()) as { id: string; method: string; params: { message: (typeof sent)[number] } }
-      if (body.method === "GetTask" && sent.length === 3)
+      const body = (await request.json()) as {
+        id: string
+        method: string
+        params: { message: (typeof sent)[number] }
+      }
+      const lookup = body.method === "GetTask"
+      const envelope = (result: object) => ({ jsonrpc: "2.0", id: body.id, result })
+      if (lookup && sent.length === 3)
         return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32001, message: "Task expired" } })
-      if (body.method === "SendMessage") sent.push(body.params.message)
+      if (!lookup) sent.push(body.params.message)
       const task = {
         id: sent.length > 2 ? `remote-task-${sent.length - 1}` : "remote-task",
         contextId: "remote-context",
-        status: { state: sent.length === 1 ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_COMPLETED" },
+        status: sent.length <= 2 ? inputRequired : completed,
       }
-      return Response.json({
-        jsonrpc: "2.0",
-        id: body.id,
-        result: body.method === "GetTask" ? task : { task },
-      })
+      if (lookup) {
+        const next = !streaming && sent.length === 2 ? [inputRequired, working][followupPolls++] : undefined
+        const status = sent.length === 2 ? (next ?? completed) : task.status
+        return Response.json(envelope({ ...task, status }))
+      }
+      if (!streaming) return Response.json(envelope({ task }))
+      const events = [{ task }]
+      const updates =
+        sent.length === 2
+          ? [working, completed].map((status) => ({
+              statusUpdate: { taskId: task.id, contextId: task.contextId, status },
+            }))
+          : []
+      return new Response(
+        [...events, ...updates].map((event) => `data: ${JSON.stringify(envelope(event))}\n\n`).join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      )
     },
   })
-  using provider = startProvider((messages) =>
-    completion(
-      messages.at(-1)?.role === "tool"
-        ? "Delegated to remote"
-        : { name: "a2a_delegate", arguments: { agent: "remote", message: "Continue the remote work" } },
-    ),
-  )
+  using provider = startProvider((messages) => {
+    const last = messages.at(-1)
+    if (last?.role === "tool") {
+      received.push(last.content)
+      return completion("Delegated to remote")
+    }
+    return completion({ name: "a2a_delegate", arguments: { agent: "remote", message: "Continue the remote work" } })
+  })
   await using agent = await startAgent(directory.path, provider, { remote: remote.url.href })
   const send = async (contextId?: string) => {
     const body = await (
@@ -221,6 +252,9 @@ test("delegates from the model tool and keeps context after a task completes or 
   }
   const contextId = await send()
   await send(contextId)
+  expect(JSON.stringify(received[0])).toContain("What should I do?")
+  expect(JSON.stringify(received[1])).toContain("I used your answer.")
+  expect(JSON.stringify(received[1])).not.toContain("What should I do?")
   await send(contextId)
   await send(contextId)
   expect(sent).toHaveLength(4)

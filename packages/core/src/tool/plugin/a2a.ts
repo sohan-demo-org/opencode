@@ -19,6 +19,7 @@ import { TaskNotFoundError } from "@a2a-js/sdk/errors"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { setTimeout } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
@@ -175,6 +176,12 @@ async function delegate(
     tenant: "",
   }
   let latest: Task | undefined
+  let answeredStatus = state === TaskState.TASK_STATE_INPUT_REQUIRED ? task?.status : undefined
+  const shouldWait = (snapshot: Task) => {
+    if (answeredStatus && snapshot.id === taskId && isDeepStrictEqual(snapshot.status, answeredStatus)) return true
+    answeredStatus = undefined
+    return isRunning(snapshot)
+  }
   try {
     if (card.capabilities?.streaming) {
       for await (const { payload } of client.sendMessageStream(request, options)) {
@@ -194,7 +201,7 @@ async function delegate(
               : [...latest.artifacts, merged],
           }
         }
-        if (latest && !isRunning(latest)) return taskOutput(latest)
+        if (latest && !shouldWait(latest)) return taskOutput(latest)
       }
       if (!latest) throw new Error("The A2A stream returned no task or message")
     } else {
@@ -202,7 +209,7 @@ async function delegate(
       if ("messageId" in result) return messageOutput(result, previous?.contextId)
       latest = result
     }
-    while (isRunning(latest)) {
+    while (shouldWait(latest)) {
       await setTimeout(500, undefined, options)
       latest = await getTask(latest.id)
     }
