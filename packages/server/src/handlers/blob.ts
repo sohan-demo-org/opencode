@@ -14,6 +14,8 @@ import { ContentHeaders } from "../content-headers"
 import { ByteRange } from "../range"
 import { missingSession } from "./session-error"
 
+const MAX_LIST_LIMIT = 200
+
 /** `blob.*` in the `server.experimental` group. */
 export const makeBlob = Effect.gen(function* () {
   const blobs = yield* BlobStore.Service
@@ -24,7 +26,10 @@ export const makeBlob = Effect.gen(function* () {
   return {
     list: Effect.fn("BlobHandler.list")(function* (query: ListQuery) {
       return yield* blobs
-        .list(query)
+        .list({
+          ...query,
+          limit: query.limit === undefined ? undefined : Math.min(query.limit, MAX_LIST_LIMIT),
+        })
         .pipe(Effect.mapError((error) => new InvalidCursorError({ message: error.message })))
     }),
     create: Effect.fn("BlobHandler.create")(function* (
@@ -34,10 +39,21 @@ export const makeBlob = Effect.gen(function* () {
       // Checked only here: a deleted session's blobs are kept and still listed by its ID.
       if (query.sessionID !== undefined)
         yield* sessions.get(query.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-      const info = yield* blobs.write(request.stream, { ...query, mime: request.headers["content-type"] }).pipe(
+      const mime = request.headers["content-type"]?.trim() || undefined
+      const info = yield* blobs.write(request.stream, { ...query, mime }).pipe(
+        Effect.tapError((error) =>
+          error instanceof BlobStore.UnavailableError && blobs.supported
+            ? Effect.logWarning("blob store write failed", { message: error.message })
+            : Effect.void,
+        ),
         Effect.mapError((error) =>
           error instanceof BlobStore.UnavailableError
-            ? new ServiceUnavailableError({ message: error.message, service: "blob" })
+            ? new ServiceUnavailableError({
+                message: blobs.supported
+                  ? "Blob storage is unavailable"
+                  : "Blob storage is not supported in this runtime",
+                service: "blob",
+              })
             : // The body broke off before it ended, which is the client's doing; no blob was stored.
               new InvalidRequestError({ message: "The upload ended before its body was complete" }),
         ),
