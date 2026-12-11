@@ -13,6 +13,8 @@ import { ContentHeaders } from "../content-headers"
 import { response } from "../location"
 import { ByteRange } from "../range"
 
+const MAX_FIND_LIMIT = 200
+
 export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
   Effect.gen(function* () {
     const fileWatch = yield* FileWatch.Service
@@ -51,7 +53,12 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs.find(ctx.query).pipe(Effect.mapError(serviceUnavailable))
+            return yield* fs
+              .find({
+                ...ctx.query,
+                limit: ctx.query.limit === undefined ? undefined : Math.min(ctx.query.limit, MAX_FIND_LIMIT),
+              })
+              .pipe(Effect.mapError(serviceUnavailable))
           }),
         ),
       )

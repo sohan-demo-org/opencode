@@ -94,7 +94,16 @@ export const makeArtifact = Effect.gen(function* () {
             new InvalidRequestError({ message: error.message, kind: "artifact_invalid", field: error.field }),
           ),
         "Artifact.ProviderError": (error: Artifact.ProviderError) =>
-          Effect.fail(new ServiceUnavailableError({ message: error.message, service: error.providerID })),
+          Effect.logWarning("artifact provider failed", { providerID: error.providerID, cause: error.cause }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ServiceUnavailableError({
+                  message: `Artifact provider ${error.providerID} failed`,
+                  service: error.providerID,
+                }),
+              ),
+            ),
+          ),
         "Session.NotFoundError": (error: Session.NotFoundError) => Effect.fail(missingSession(error)),
       } as never),
     )
