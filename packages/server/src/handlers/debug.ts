@@ -16,6 +16,11 @@ export const DebugHandler = HttpApiBuilder.group(Api, "server.debug", (handlers)
         "debug.heapDump",
         Effect.fn("server.debug.heapDump")(function* (ctx) {
           const directory = ctx.query.directory
+          if (directory !== undefined && directory.includes("\0"))
+            return yield* new InvalidRequestError({
+              message: "directory must not contain null bytes",
+              field: "directory",
+            })
           if (directory !== undefined && !path.isAbsolute(directory))
             return yield* new InvalidRequestError({ message: "directory must be an absolute path", field: "directory" })
           return yield* HeapSnapshot.write(directory ?? global.log).pipe(
