@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ShellParse } from "../../src/shell/parse.js"
 import { ShellScan } from "../../src/shell/scan.js"
+import { realShell } from "../fixture/real-shell.js"
 
 const contexts = [
   (source: string) => source,
@@ -103,7 +104,7 @@ describe("Zsh parenthesized loop acceptance", () => {
 
 describe("real-shell compound syntax", () => {
   for (const shell of ["bash", "zsh"]) {
-    const executable = Bun.which(shell)
+    const executable = realShell(shell)
     // Bash before 4.0, such as macOS's /bin/bash 3.2, cannot parse a case body inside a command substitution.
     const substituted =
       shell === "bash" && executable && bashMajor(executable) < 4
