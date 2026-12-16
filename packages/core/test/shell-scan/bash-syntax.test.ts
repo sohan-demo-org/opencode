@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ShellParse } from "../../src/shell/parse.js"
 import { ShellScan } from "../../src/shell/scan.js"
+import { realShell } from "../fixture/real-shell.js"
 
 const fixtures = [
   ["if true; then VALUE=$(scan_probe); fi", ["true", "scan_probe"]],
@@ -87,7 +88,7 @@ describe("ordinary Bash and Zsh syntax", () => {
   })
 
   for (const shell of ["bash", "zsh"]) {
-    const executable = Bun.which(shell)
+    const executable = realShell(shell)
     for (const [source] of fixtures) {
       // These are Bash spellings; Zsh's fd allocation is a standalone statement. Bash parses extglob
       // patterns only when extglob is enabled.
@@ -282,7 +283,7 @@ describe("Bash shared heredoc delimiter grammar", () => {
     }
   })
 
-  const bash = Bun.which("bash")
+  const bash = realShell("bash")
   test
     .skipIf(!bash)
     .each([

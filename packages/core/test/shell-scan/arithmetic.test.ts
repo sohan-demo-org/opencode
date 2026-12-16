@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ShellScan } from "../../src/shell/scan.js"
+import { realShell } from "../fixture/real-shell.js"
 
 describe("Bash arithmetic expansions", () => {
   test.each([
@@ -115,7 +116,7 @@ describe("Bash arithmetic real-shell oracle", () => {
   ] as const
 
   for (const shell of ["bash", "zsh"]) {
-    const executable = Bun.which(shell)
+    const executable = realShell(shell)
     test.skipIf(!executable).each(expressions)(`${shell} evaluates %s independently`, (expression, output) => {
       for (const argument of [expression, `"${expression}"`]) {
         const source = `value=2; other=3; third=4; printf '%s\\n' ${argument}`

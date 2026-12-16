@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ShellParse } from "../../src/shell/parse.js"
 import { ShellScan } from "../../src/shell/scan.js"
+import { realShell } from "../fixture/real-shell.js"
 
 const conditions = ["[[ -n <(scan_probe) ]]", "[[ -n >(scan_probe) ]]"]
 const contexts = [
@@ -74,7 +75,7 @@ describe("legacy-accepted shell syntax regressions", () => {
       },
     )
 
-    const executable = Bun.which(shell)
+    const executable = realShell(shell)
     test
       .skipIf(!executable)
       .each([
