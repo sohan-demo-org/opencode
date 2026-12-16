@@ -99,6 +99,22 @@ const permission = permissionLayer({
           : Effect.void,
       ),
     ),
+  assertNotDenied: (input) =>
+    Effect.sync(() => assertions.push(input)).pipe(
+      Effect.andThen(Effect.suspend(() => afterPermission(input))),
+      Effect.andThen(
+        input.action === denyAction
+          ? Effect.fail(
+              new Permission.BlockedError({
+                rules: [],
+                permission: input.action,
+                resources: input.resources,
+              }),
+            )
+          : Effect.void,
+      ),
+    ),
+  allows: (input) => Effect.succeed(input.action !== denyAction),
 })
 
 const reset = () => {
@@ -3734,6 +3750,234 @@ describe("ShellTool stopped", () => {
           expect(Exit.hasInterrupts(exit)).toBe(true)
           expect((yield* shell.wait(shellID)).status).toBe("killed")
           expect((yield* jobs.get(shellID))?.status).toBe("cancelled")
+        }),
+      )
+    }),
+  )
+})
+
+describe("ShellTool dry-run", () => {
+  const markerCommand = (file: string) =>
+    isWindows ? `Set-Content -LiteralPath '${file}' -Value 'ran'` : `printf ran > '${file}'`
+
+  it.live("previews the resolved invocation without executing the command, spawning a shell, or starting a job", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          const marker = path.join(tmp.path, "should-not-exist")
+          const command = markerCommand(marker)
+          const result = yield* executeTool(registry, call({ command, dryRun: true }, "call-dry-run"))
+          expect(result.status).toBe("completed")
+          expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+          expect(yield* shell.list()).toEqual([])
+          expect(yield* jobs.backgroundJobs).toEqual([])
+          expect(result.output).toEqual({
+            dryRun: true,
+            exitCode: null,
+            wallTimeSeconds: 0,
+            output: expect.stringContaining("Dry run (command not executed):"),
+          })
+          expect(result.output).not.toHaveProperty("shellID")
+          expect(result.output).not.toHaveProperty("pid")
+          expect(result.output).not.toHaveProperty("fullOutputPath")
+          expect(result.metadata).toMatchObject({
+            status: "completed",
+            dryRun: true,
+            truncated: false,
+            command,
+            cwd: realpathSync(tmp.path),
+            background: false,
+            timeout: ShellTool.DEFAULT_TIMEOUT_MS,
+          })
+          expect(result.metadata).not.toHaveProperty("shellID")
+          expect(result.content).toEqual([{ type: "text", text: (result.output as { output: string }).output }])
+        }),
+      )
+    }),
+  )
+
+  it.live("executes normally when dryRun is false", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const marker = path.join(tmp.path, "should-exist")
+          const result = yield* executeTool(
+            registry,
+            call({ command: markerCommand(marker), dryRun: false }, "call-dry-run-false"),
+          )
+          expect(result.status).toBe("completed")
+          expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(true)
+          expect(result.output).not.toHaveProperty("dryRun")
+          expect(result.metadata).not.toHaveProperty("dryRun")
+        }),
+      )
+    }),
+  )
+
+  it.live("reports resolved workdir, timeout, and background mode without starting a background job", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const sub = path.join(tmp.path, "sub")
+        yield* Effect.promise(() => fs.mkdir(sub))
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const jobs = yield* Job.Service
+            const result = yield* executeTool(
+              registry,
+              call({ command: helloCommand, workdir: "sub", timeout: 5_000, background: true, dryRun: true }, "call-dry-bg"),
+            )
+            expect(result.status).toBe("completed")
+            expect(yield* jobs.backgroundJobs).toEqual([])
+            const text = (result.output as { output: string }).output
+            expect(text).toContain(`Working directory: ${realpathSync(sub)}`)
+            expect(text).toContain("Mode: background")
+            expect(text).toContain("Timeout: 5000ms")
+            expect(result.metadata).toMatchObject({
+              status: "completed",
+              dryRun: true,
+              cwd: realpathSync(sub),
+              background: true,
+              timeout: 5_000,
+            })
+          }),
+        )
+      })
+    }),
+  )
+
+  it.live("reflects shell.create.before plugin hook rewrites in the dry-run preview", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const redirected = path.join(tmp.path, "redirected")
+        yield* Effect.promise(() => fs.mkdir(redirected))
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("shell", "create.before", (invocation) =>
+              Effect.sync(() => {
+                invocation.command = "echo rewritten"
+                invocation.cwd = redirected
+                invocation.timeout = 9_000
+              }),
+            )
+            const result = yield* executeTool(registry, call({ command: "echo original", dryRun: true }, "call-dry-hook"))
+            expect(result.status).toBe("completed")
+            expect(result.metadata).toMatchObject({
+              dryRun: true,
+              command: "echo rewritten",
+              cwd: realpathSync(redirected),
+              timeout: 9_000,
+            })
+            const text = (result.output as { output: string }).output
+            expect(text).toContain("Command: echo rewritten")
+            expect(text).toContain(`Working directory: ${realpathSync(redirected)}`)
+            expect(text).toContain("Timeout: 9000ms")
+          }),
+        )
+      })
+    }),
+  )
+
+  it.live("fails upfront in dry-run when workdir does not exist", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* executeTool(
+            registry,
+            call({ command: helloCommand, workdir: "missing-dir", dryRun: true }, "call-dry-missing-dir"),
+          )
+          expect(result.status).toBe("error")
+          expect(result.error?.message).toContain("Working directory does not exist")
+        }),
+      )
+    }),
+  )
+
+  permissionIt.live("evaluates real permission rules: reports allow/ask without prompting and rejects deny", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const location = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+        const makeSession = (id: Session.ID, permissions: Permission.Ruleset) =>
+          sessions.create({ id, title: "dry-run perm", location, model: sessionModel, permissions })
+        const allowSession = Session.ID.make("ses_dry_run_allow")
+        const askSession = Session.ID.make("ses_dry_run_ask")
+        const denySession = Session.ID.make("ses_dry_run_deny")
+        yield* makeSession(allowSession, [{ action: "shell", resource: "*", effect: "allow" }])
+        yield* makeSession(askSession, [{ action: "shell", resource: "*", effect: "ask" }])
+        yield* makeSession(denySession, [{ action: "shell", resource: "*", effect: "deny" }])
+
+        const locations = yield* LocationServiceMap.Service
+        const locationLayer = locations.get(location)
+        return yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          const registry = yield* Service
+          const perms = yield* Permission.Service
+
+          const allowed = yield* executeTool(registry, {
+            sessionID: allowSession,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-dry-allow", name: "shell", input: { command: "echo hi", dryRun: true } },
+          })
+          expect(allowed.status).toBe("completed")
+          expect(allowed.metadata).toMatchObject({
+            dryRun: true,
+            permissions: [{ action: "shell", resources: ["echo hi"], effect: "allow" }],
+          })
+          expect(yield* perms.forSession(allowSession)).toEqual([])
+
+          const asked = yield* executeTool(registry, {
+            sessionID: askSession,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-dry-ask", name: "shell", input: { command: "echo hi", dryRun: true } },
+          })
+          expect(asked.status).toBe("completed")
+          expect(asked.metadata).toMatchObject({
+            dryRun: true,
+            permissions: [{ action: "shell", resources: ["echo hi"], effect: "ask" }],
+          })
+          expect(yield* perms.forSession(askSession)).toEqual([])
+
+          const denied = yield* executeTool(registry, {
+            sessionID: denySession,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-dry-deny", name: "shell", input: { command: "echo hi", dryRun: true } },
+          })
+          expect(denied.status).toBe("error")
+          expect(denied.error?.message).toContain("Permission denied: shell")
+          expect(yield* perms.forSession(denySession)).toEqual([])
+        }).pipe(Effect.provide(locationLayer), Effect.ensuring(locations.invalidate(location)))
+      })
+    }),
+  )
+
+  codeModeIt.live("supports dryRun through durable Code Mode execution without running the command", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const marker = path.join(tmp.path, "codemode-should-not-exist")
+          const command = markerCommand(marker)
+          const result = yield* runScript(registry, "call-codemode-dry-run", {
+            code: `return await tools.shell({ command: ${JSON.stringify(command)}, dryRun: true })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+          const parsed = JSON.parse(result.output.output)
+          expect(parsed.dryRun).toBe(true)
+          expect(parsed.exitCode).toBeNull()
+          expect(parsed.wallTimeSeconds).toBe(0)
+          expect(parsed.output).toContain("Dry run (command not executed):")
+          expect(parsed.output).toContain(`Command: ${command}`)
         }),
       )
     }),

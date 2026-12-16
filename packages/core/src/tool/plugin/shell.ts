@@ -61,6 +61,7 @@ const description = (shell?: string, codeMode = false) =>
           "Background commands return immediately, and you will be notified when they complete.",
         ]),
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+    "Pass dryRun: true to preview the resolved command, working directory, shell, and permission checks without executing it.",
   ].join(" ")
 
 export const Input = Schema.Struct({
@@ -76,6 +77,10 @@ export const Input = Schema.Struct({
     description:
       "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
   }),
+  dryRun: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Preview the resolved shell invocation (command, working directory, shell, timeout, background mode, and permission checks) without executing the command.",
+  }),
 })
 
 const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
@@ -87,7 +92,10 @@ const StructuredOutput = Schema.Struct({
   }),
   exitCode: Schema.NullOr(Schema.Number).annotate({
     description:
-      "The exit code once the command has exited: 0 means success. null while it is still running, or when a signal ended it.",
+      "The exit code once the command has exited: 0 means success. null while it is still running, when a signal ended it, or when dryRun is true.",
+  }),
+  dryRun: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "True when the call ran in dry-run mode without executing the command",
   }),
   signal: Schema.optionalKey(Schema.String).annotate({ description: "The signal that ended the command, if any" }),
   killed: Schema.optionalKey(Schema.String).annotate({
@@ -107,8 +115,25 @@ const StructuredOutput = Schema.Struct({
   }),
 })
 
-// What a call's `start` decided, saved for its `wait` and `cancel`, which may run after a resume in another process.
-const DurableData = Schema.Struct({
+const DryRunPermission = Schema.Struct({
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  effect: Schema.Literals(["allow", "ask"]),
+})
+type DryRunPermission = typeof DryRunPermission.Type
+
+const DryRunData = Schema.Struct({
+  dryRun: Schema.Literal(true),
+  command: Schema.String,
+  cwd: Schema.String,
+  shell: Schema.String,
+  timeout: Schema.Number,
+  background: Schema.Boolean,
+  permissions: Schema.Array(DryRunPermission),
+})
+type DryRunData = typeof DryRunData.Type
+
+const RunData = Schema.Struct({
   shellID: Schema.String,
   command: Schema.String,
   timeout: Schema.Number,
@@ -116,7 +141,51 @@ const DurableData = Schema.Struct({
   automation: Schema.Boolean,
   timeoutBackgrounds: Schema.Boolean,
 })
+type RunData = typeof RunData.Type
+
+// What a call's `start` decided, saved for its `wait` and `cancel`, which may run after a resume in another process.
+const DurableData = Schema.Union([DryRunData, RunData])
 type Data = typeof DurableData.Type
+
+const dryRunText = (data: DryRunData) => {
+  const permissions =
+    data.permissions.length === 0
+      ? "none"
+      : data.permissions.map((item) => `${item.action} (${item.effect}): ${item.resources.join(", ")}`).join("; ")
+  return [
+    "Dry run (command not executed):",
+    `Command: ${data.command}`,
+    `Working directory: ${data.cwd}`,
+    `Shell: ${data.shell}`,
+    `Mode: ${data.background ? "background" : "foreground"}`,
+    `Timeout: ${data.timeout > 0 ? `${data.timeout}ms` : "none"}`,
+    `Permissions: ${permissions}`,
+  ].join("\n")
+}
+
+const dryRunToolResult = (data: DryRunData) => {
+  const output = dryRunText(data)
+  return {
+    output: {
+      dryRun: true,
+      exitCode: null,
+      wallTimeSeconds: 0,
+      output,
+    },
+    content: [{ type: "text" as const, text: output }],
+    metadata: {
+      status: "completed" as const,
+      dryRun: true,
+      truncated: false,
+      command: data.command,
+      cwd: data.cwd,
+      shell: data.shell,
+      background: data.background,
+      timeout: data.timeout,
+      permissions: data.permissions,
+    },
+  }
+}
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
@@ -376,7 +445,7 @@ export const Plugin = {
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
       context: Tool.Context,
-      requested: { readonly cwd: string; readonly target: FileAccess.Target },
+      requested: { readonly cwd: string; readonly target: FileAccess.Target; readonly dryRun?: boolean },
     ) {
       const workingDirectory = yield* currentWorkingDirectory
       // Resolved before the hooks ran; only a hook that moved the working directory needs it resolved again. It always
@@ -404,17 +473,41 @@ export const Plugin = {
           return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
-        { discard: true },
-      )
+      const permissions: readonly DryRunPermission[] = requested.dryRun
+        ? yield* Effect.forEach(requests, (request) =>
+            Effect.gen(function* () {
+              const assertInput = { ...request, ...Permission.invocation(context) }
+              yield* permission.assertNotDenied(assertInput)
+              const allowed = yield* permission.allows(assertInput)
+              return {
+                action: request.action,
+                resources: [...request.resources],
+                effect: allowed ? ("allow" as const) : ("ask" as const),
+              }
+            }),
+          )
+        : yield* Effect.forEach(
+            requests,
+            (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
+            { discard: true },
+          ).pipe(Effect.as<readonly DryRunPermission[]>([]))
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.
       if (!isPairedMachine(target)) yield* validateWorkdir(target)
-      return { timeout, target }
+      return { timeout, target, permissions }
     })
+
+    const applyInvocationEnv = (invocation: ShellCreateBefore, sessionID: SessionSchema.ID, rg: string | undefined) => {
+      invocation.env.AGENT = "1"
+      invocation.env.OPENCODE = "1"
+      invocation.env.AI_AGENT ||= "opencode"
+      invocation.env.OPENCODE_SESSION_ID = sessionID
+      // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
+      if (!rg) return
+      const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
+      invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
+    }
 
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
     // its session must still hear how it ended.
@@ -489,6 +582,7 @@ export const Plugin = {
     const start = (input: typeof Input.Type | typeof CodeModeInput.Type, context: Tool.Context) => {
       // Code Mode input has no timeout or background parameter.
       const background = "background" in input && input.background === true
+      const dryRun = input.dryRun === true
       // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
       // the script's own timeout moves the script, with the command, to the background. An automation's has no one
       // to move it to, so it runs until it exits or the automation's time limit stops the program.
@@ -538,6 +632,42 @@ export const Plugin = {
             )
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
+            if (dryRun) {
+              const preparedPermissions: { value: readonly DryRunPermission[] } = { value: [] }
+              const invocation = yield* shell.preview(
+                {
+                  command: input.command,
+                  cwd,
+                  environment: target.environment,
+                  timeout,
+                  shell: yield* compatibleShell,
+                  metadata: {
+                    sessionID: context.sessionID,
+                    callID: (yield* CodeModeTool.Parent) ?? context.id,
+                    ...(background ? { background: true } : {}),
+                  },
+                },
+                (invocation) =>
+                  Effect.gen(function* () {
+                    applyInvocationEnv(invocation, context.sessionID, rg)
+                    const prepared = yield* restore(
+                      Effect.raceFirst(prepare(invocation, context, { cwd, target, dryRun: true }), stoppedBeforeStart),
+                    )
+                    finalTimeout.value = prepared.timeout
+                    preparedPermissions.value = prepared.permissions
+                  }),
+              )
+              if (listener) yield* Fiber.interrupt(listener)
+              return {
+                dryRun: true as const,
+                command: invocation.command,
+                cwd: invocation.cwd,
+                shell: invocation.shell,
+                timeout: finalTimeout.value,
+                background,
+                permissions: preparedPermissions.value,
+              }
+            }
             const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
             const info = yield* shell.create(
               {
@@ -565,15 +695,7 @@ export const Plugin = {
               },
               (invocation) =>
                 Effect.gen(function* () {
-                  invocation.env.AGENT = "1"
-                  invocation.env.OPENCODE = "1"
-                  invocation.env.AI_AGENT ||= "opencode"
-                  invocation.env.OPENCODE_SESSION_ID = context.sessionID
-                  // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
-                  if (rg) {
-                    const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
-                    invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
-                  }
+                  applyInvocationEnv(invocation, context.sessionID, rg)
                   // Asking for permission can take a while; a stop then ends the call before any command starts.
                   const prepared = yield* restore(
                     Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
@@ -633,6 +755,7 @@ export const Plugin = {
         Effect.annotateSpans({
           "gen_ai.tool.call.id": context.id,
           ...(background ? { "opencode.shell.background": true } : {}),
+          ...(dryRun ? { "opencode.shell.dry_run": true } : {}),
         }),
         Effect.mapError(toolFailure(`Unable to execute command: ${input.command}`)),
         Effect.onExit((exit) => (data === undefined || Exit.isSuccess(exit) ? Effect.void : cancel(data))),
@@ -642,6 +765,7 @@ export const Plugin = {
     // Settles the call: in the process that started it through its job, or after a resume by its shell ID.
     const wait = (data: Data, context: Tool.Context) =>
       Effect.gen(function* () {
+        if ("dryRun" in data) return dryRunToolResult(data)
         const entry = running.get(data.shellID)
         const timeout = entry?.timeout ?? { value: data.timeout }
         const output = yield* (entry === undefined ? reconnect(data) : settle(data, entry, context, timeout)).pipe(
@@ -653,12 +777,13 @@ export const Plugin = {
         Effect.annotateSpans({
           "gen_ai.tool.call.id": context.id,
           ...(data.background ? { "opencode.shell.background": true } : {}),
+          ...("dryRun" in data ? { "opencode.shell.dry_run": true } : {}),
         }),
         Effect.mapError(toolFailure(`Unable to execute command: ${data.command}`)),
       )
 
     const settle = (
-      data: Data,
+      data: RunData,
       entry: NonNullable<ReturnType<typeof running.get>>,
       context: Tool.Context,
       finalTimeout: { value: number },
@@ -728,7 +853,7 @@ export const Plugin = {
       )
 
     // After a resume in another process: the command is found by its shell ID, still running or already exited.
-    const reconnect = Effect.fnUntraced(function* (data: Data) {
+    const reconnect = Effect.fnUntraced(function* (data: RunData) {
       const id = data.shellID
       if (!Schema.is(ID)(id))
         return yield* new ToolFailure({ message: `The durable shell call has an invalid shell ID: ${id}` })
@@ -755,6 +880,7 @@ export const Plugin = {
     // automation's command has no job to hand over.
     const cancel = (data: Data) =>
       Effect.gen(function* () {
+        if ("dryRun" in data) return
         yield* release(data.shellID)
         if (!Schema.is(ID)(data.shellID)) return
         // A handed-over daemon command is resumed by the next server, which still needs the finished command.

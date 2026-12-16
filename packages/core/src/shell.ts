@@ -156,6 +156,11 @@ export interface Interface {
     input: CreateInput,
     before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
   ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
+  /** Resolves the invocation and runs `shell.create.before` hooks without spawning a process or creating files. */
+  readonly preview: <E = never, R = never>(
+    input: CreateInput,
+    before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
+  ) => Effect.Effect<ShellCreateBefore, E, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
   readonly get: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
@@ -957,7 +962,7 @@ const layer = () =>
         return { info, capture }
       })
 
-      const create = Effect.fn("Shell.create")(function* <E = never, R = never>(
+      const prepare = Effect.fnUntraced(function* <E = never, R = never>(
         input: CreateInput,
         before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
       ) {
@@ -978,6 +983,25 @@ const layer = () =>
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
         if (target.local) invocation.cwd = path.resolve(cwdBase, invocation.cwd)
+        return { workingDirectory, target, invocation }
+      })
+
+      const preview = Effect.fn("Shell.preview")(function* <E = never, R = never>(
+        input: CreateInput,
+        before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
+      ) {
+        const prepared = yield* prepare(input, before)
+        return prepared.invocation
+      })
+
+      const create = Effect.fn("Shell.create")(function* <E = never, R = never>(
+        input: CreateInput,
+        before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
+      ) {
+        const prepared = yield* prepare(input, before)
+        const workingDirectory = prepared.workingDirectory
+        const target = prepared.target
+        const invocation = prepared.invocation
 
         const id = Shell.ID.ascending()
         const args = ShellSelect.args(invocation.shell, invocation.command)
@@ -1043,6 +1067,7 @@ const layer = () =>
 
       return Service.of({
         create,
+        preview,
         list: Effect.fn("Shell.list")(() =>
           Effect.sync(() =>
             [...spawned.runs.list(), ...(daemonRuns?.list() ?? [])]
